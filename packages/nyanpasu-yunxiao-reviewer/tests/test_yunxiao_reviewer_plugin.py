@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, cast
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from nyanpasu.models import AgentTask, TaskAction, TaskRunResult, TaskStatus
+from nyanpasu_yunxiao.models import ChangedFile, ChangeRequest
+from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
+from nyanpasu_yunxiao_reviewer.plugin import YunxiaoReviewerPlugin
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from nyanpasu.plugins import PluginRuntime
+    from nyanpasu_yunxiao.client import CodeupClient
+
+
+class FakeRuntime:
+    def __init__(self, db_path: Path, state_dir: Path) -> None:
+        self.config = type(
+            "Config",
+            (),
+            {
+                "db_path": db_path,
+                "state_dir": state_dir,
+                "integrations": {"yunxiao": {"organization": "org-1", "token": "pt-test"}},
+            },
+        )()
+        self.router: Any = None
+        self.prefix = ""
+        self.preparers: dict[str, Any] = {}
+        self.hooks: dict[str, Any] = {}
+        self.tasks: list[AgentTask] = []
+
+    def add_router(self, router: Any, *, prefix: str = "", tags: Any = None, require_auth: bool = True) -> None:
+        self.router = router
+        self.prefix = prefix
+
+    def add_task_preparer(self, plugin_id: str, preparer: Any) -> None:
+        self.preparers[plugin_id] = preparer
+
+    def add_post_process_hook(self, plugin_id: str, hook: Any) -> None:
+        self.hooks[plugin_id] = hook
+
+    async def submit(self, task: AgentTask) -> dict[str, Any]:
+        self.tasks.append(task)
+        return {"accepted": True, "task_id": task.task_id}
+
+
+class FakeCodeupClient:
+    def __init__(self, change_request: ChangeRequest) -> None:
+        self.change_request = change_request
+        self.comments: list[tuple[int, str, str]] = []
+
+    async def load_change_request(self, repo: Any, iid: int) -> ChangeRequest:
+        return self.change_request
+
+    async def create_comment(self, repo: Any, iid: int, content: str, *, patch_set_id: str = "") -> dict[str, Any]:
+        self.comments.append((iid, content, patch_set_id))
+        return {"id": "comment-1"}
+
+    async def aclose(self) -> None:
+        pass
+
+
+def make_change_request(**overrides: Any) -> ChangeRequest:
+    data = {
+        "repo": "org/proj/repo",
+        "repo_id": 42,
+        "iid": 7,
+        "biz_id": "biz-7",
+        "title": "feat: add yunxiao support",
+        "state": "opened",
+        "source_branch": "feat/yunxiao",
+        "target_branch": "main",
+        "source_repo_id": 42,
+        "web_url": "https://codeup.aliyun.com/org/proj/repo/change/7",
+        "head_sha": "head-sha",
+        "base_sha": "base-sha",
+        "patch_set_id": "head-ps",
+        "changed_files": (ChangedFile(path="src/app.py", old_path="src/app.py", additions=4, deletions=1),),
+    }
+    data.update(overrides)
+    return ChangeRequest.model_validate(data)
+
+
+async def setup_plugin(
+    tmp_path: Path, *, webhook_secret: str | None = None
+) -> tuple[YunxiaoReviewerPlugin, FakeRuntime]:
+    runtime = FakeRuntime(tmp_path / "state.db", tmp_path)
+    plugin = YunxiaoReviewerPlugin()
+    config = YunxiaoReviewerConfig(
+        repos={
+            "org/proj/repo": {
+                "repo_id": 42,
+                "local_path": tmp_path / "repo",
+                "base_branches": ["main"],
+            }
+        },
+        webhook_secret=webhook_secret,
+        poll_enabled=False,
+    )
+    await plugin.setup(cast("PluginRuntime", runtime), config)
+    return plugin, runtime
+
+
+@pytest.mark.anyio
+async def test_webhook_submits_a_review_task(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path)
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    app = FastAPI()
+    app.include_router(runtime.router, prefix=runtime.prefix)
+    transport = httpx.ASGITransport(app=app)
+
+    payload = {
+        "object_kind": "merge_request",
+        "object_attributes": {
+            "iid": 7,
+            "title": "feat: add yunxiao support",
+            "state": "opened",
+            "action": "open",
+            "source_branch": "feat/yunxiao",
+            "target_branch": "main",
+            "source_project_id": 42,
+            "target_project_id": 42,
+            "last_commit": {"id": "head-sha"},
+        },
+    }
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/plugins/yunxiao-reviewer/webhook", json=payload, headers={"Codeup-Event": "Merge Request Hook"}
+        )
+
+    assert response.status_code == 202
+    assert response.json()["accepted"] is True
+    assert len(runtime.tasks) == 1
+    task = runtime.tasks[0]
+    assert task.kind == "yunxiao_reviewer.review"
+    assert task.context_key == "yunxiao:org/proj/repo#7"
+    assert task.workspace is not None
+    assert task.workspace.revision == "head-sha"
+
+
+@pytest.mark.anyio
+async def test_webhook_requires_configured_token(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path, webhook_secret="secret")
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    app = FastAPI()
+    app.include_router(runtime.router, prefix=runtime.prefix)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/plugins/yunxiao-reviewer/webhook",
+            json={"object_kind": "merge_request"},
+            headers={"Codeup-Event": "Merge Request Hook"},
+        )
+
+    assert response.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_prepare_task_pins_workspace_and_builds_review_prompt(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path)
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    queued = make_change_request(head_sha="old-sha", patch_set_id="old-ps")
+    task = plugin._task_for(queued, "test", "delivery-1")
+
+    prepared = await plugin.prepare_task(task, (), None)
+
+    assert prepared.action is TaskAction.RUN
+    assert prepared.workspace is not None
+    assert prepared.workspace.revision == "head-sha"
+    assert "{{NYANPASU_WORKTREE}}" in prepared.prompt
+    assert "src/app.py" in prepared.prompt
+    assert "Yunxiao Codeup merge request" in prepared.developer_instructions
+
+
+@pytest.mark.anyio
+async def test_post_process_publishes_once(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path)
+    fake = FakeCodeupClient(make_change_request())
+    plugin.client = cast("CodeupClient", fake)
+    task = plugin._task_for(make_change_request(), "test", "delivery-1")
+    result = TaskRunResult(
+        task_id=task.task_id,
+        status=TaskStatus.COMPLETED,
+        backend="codex",
+        thread_id=None,
+        turn_id=None,
+        final_message="## Review\n\nLooks good.",
+    )
+
+    await plugin.post_process(task, result)
+    await plugin.post_process(task, result)
+
+    assert fake.comments == [(7, "## Review\n\nLooks good.", "head-ps")]
+    assert plugin.store is not None and plugin.store.was_published(task.task_id)

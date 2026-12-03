@@ -6,7 +6,7 @@ This directory covers the tools and skills used to install, run, and develop Nya
 
 Package versions and complete transitive dependencies remain authoritative in [pyproject.toml](../pyproject.toml), the plugin manifests, [uv.lock](../uv.lock), [package.json](../package.json), and [pnpm-lock.yaml](../pnpm-lock.yaml). Managed libraries are documented together with the environment that installs them.
 
-## Runtime and GitHub plugins
+## Runtime and code review plugins
 
 | Dependency                                                    | Required?                                         | Used for                                                     |
 | ------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------ |
@@ -20,6 +20,7 @@ Package versions and complete transitive dependencies remain authoritative in [p
 | [GitHub CLI (`gh`)](github-cli.md)                            | Required for either GitHub plugin                 | GitHub authentication and API operations                     |
 | [gh-llm](gh-llm.md)                                           | Required by the current reviewer workflow         | PR context, review locations, threads, and review submission |
 | [gh-slate](gh-slate.md)                                       | Required by the current reviewer workflow         | The `nyanpasu-review` GitHub dashboard comment               |
+| Yunxiao Codeup personal access token                          | Required for Yunxiao merge request review         | Codeup OpenAPI authentication                                |
 | [SQLite](sqlite.md)                                           | Python module required; CLI optional              | Persistent task state and optional manual diagnostics        |
 
 ## Agent skills

@@ -2,35 +2,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from loguru import logger
-
-from nyanpasu.models import InstructionDocument
+from nyanpasu.instruction_docs import instruction_document_from_settings, instruction_documents
 
 if TYPE_CHECKING:
-    from nyanpasu_github.models import GitHubRepoSettings, InstructionDocumentSettings
+    from nyanpasu.instruction_docs import InstructionDocumentSettings
+    from nyanpasu.models import InstructionDocument
+    from nyanpasu_github.models import GitHubRepoSettings
 
-
-def instruction_document_from_settings(setting: InstructionDocumentSettings) -> InstructionDocument | None:
-    if setting.content is not None:
-        return InstructionDocument(
-            name=setting.name or "inline-instructions",
-            content=setting.content,
-            source=None,
-        )
-    if setting.path is None:
-        return None
-    try:
-        content = setting.path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        if setting.required:
-            raise
-        logger.warning("instruction document skipped missing path={}", setting.path)
-        return None
-    return InstructionDocument(
-        name=setting.name or setting.path.name,
-        content=content,
-        source=str(setting.path),
-    )
+__all__ = ["instruction_document_from_settings", "instruction_documents_for_repo"]
 
 
 def instruction_documents_for_repo(
@@ -42,9 +21,4 @@ def instruction_documents_for_repo(
     settings = list(plugin_instruction_docs)
     if repo_config := repo_settings.get(repo):
         settings.extend(repo_config.instruction_docs)
-    docs: list[InstructionDocument] = []
-    for setting in settings:
-        doc = instruction_document_from_settings(setting)
-        if doc is not None:
-            docs.append(doc)
-    return tuple(docs)
+    return instruction_documents(tuple(settings))

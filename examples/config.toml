@@ -206,3 +206,29 @@ follow_up_interval_seconds = 600
 local_path = "/path/to/repo"
 github_remote = "https://github.com/owner/repo.git"
 base_branches = ["main"]
+
+# Yunxiao Codeup merge request review. Add "yunxiao_reviewer" to plugins.enabled
+# to activate it. The plugin uses the OpenAPI token itself; the agent does not
+# need the token because the service publishes the review comment.
+[integrations.yunxiao]
+endpoint = "openapi-rdc.aliyuncs.com"
+organization = "your-organization-id"
+token_env = "YUNXIAO_TOKEN"
+
+[tasks.kinds."yunxiao_reviewer.review".execution]
+backend = "codex"
+
+[plugins.settings.yunxiao_reviewer]
+agent_name = "Nyanpasu"
+review_language = "Chinese"
+poll_enabled = true
+poll_interval_seconds = 600
+poll_review_existing = false
+dry_run = false
+post_reviews = true
+
+[plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo"]
+repo_id = 1234567
+local_path = "/path/to/repo"
+git_remote = "https://codeup.aliyun.com/your-organization/project/repo.git"
+base_branches = ["main"]

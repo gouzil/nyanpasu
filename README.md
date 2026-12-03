@@ -10,6 +10,8 @@ The core runtime is deliberately generic: it accepts events from plugins, turns 
 
 GitHub PR review is implemented by the `nyanpasu-github-reviewer` plugin, not by the core package. Shared GitHub helpers live in `nyanpasu-github` so GitHub-facing plugins can reuse repo config, workspace refs, webhook signatures, and agent task helpers without coupling those features to the core runtime.
 
+Yunxiao Codeup merge request review is implemented by the `nyanpasu-yunxiao-reviewer` plugin. Shared Codeup OpenAPI, merge request, workspace, and instruction-document helpers live in `nyanpasu-yunxiao`. The plugin accepts Codeup webhooks or polls open merge requests and publishes the agent's final message as one global merge request comment.
+
 See the [dependency index](DEPENDENCIES/index.md) for required and optional tools, agent skills, prerequisites, and installation instructions.
 
 ## Core Responsibilities

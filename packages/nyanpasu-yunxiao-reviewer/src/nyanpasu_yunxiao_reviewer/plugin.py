@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from contextlib import suppress
+from typing import TYPE_CHECKING, Annotated, Any
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException, Request
+from loguru import logger
+
+from nyanpasu.models import AgentTask, TaskAction, TaskStatus
+from nyanpasu_yunxiao.client import CodeupClient, YunxiaoApiError
+from nyanpasu_yunxiao.instructions import instruction_documents_for_repo
+from nyanpasu_yunxiao.models import (
+    ChangeRequest,
+    YunxiaoIntegrationConfig,
+    YunxiaoRepoSettings,
+    yunxiao_integration_from_config,
+)
+from nyanpasu_yunxiao.workspace import change_request_workspace_ref
+from nyanpasu_yunxiao_reviewer.events import (
+    ReviewAction,
+    ReviewEvent,
+    YunxiaoWebhookError,
+    parse_codeup_event,
+    repos_by_id,
+    verify_webhook_token,
+)
+from nyanpasu_yunxiao_reviewer.models import REVIEW_KIND, YunxiaoReviewerConfig
+from nyanpasu_yunxiao_reviewer.poller import YunxiaoPoller
+from nyanpasu_yunxiao_reviewer.prompt import (
+    build_review_instructions,
+    build_review_prompt,
+    ignored_prompt,
+)
+from nyanpasu_yunxiao_reviewer.store import YunxiaoReviewerStore
+
+if TYPE_CHECKING:
+    from pydantic import BaseModel
+
+    from nyanpasu.models import AgentContext, TaskRunResult
+    from nyanpasu.plugins import PluginRuntime
+
+PLUGIN_ID = "yunxiao_reviewer"
+
+
+class YunxiaoReviewerPlugin:
+    id = PLUGIN_ID
+    config_model: type[BaseModel] | None = YunxiaoReviewerConfig
+
+    def __init__(self) -> None:
+        self.config: YunxiaoReviewerConfig | None = None
+        self.integration: YunxiaoIntegrationConfig | None = None
+        self.runtime: PluginRuntime | None = None
+        self.client: CodeupClient | None = None
+        self.store: YunxiaoReviewerStore | None = None
+        self.poller_task: asyncio.Task[None] | None = None
+
+    async def setup(self, runtime: PluginRuntime, config: BaseModel | dict[str, Any]) -> None:
+        if not isinstance(config, YunxiaoReviewerConfig):
+            config = YunxiaoReviewerConfig.model_validate(config)
+        self.config = config
+        self.runtime = runtime
+        self.integration = yunxiao_integration_from_config(
+            runtime.config.integrations.get("yunxiao"), cwd=runtime.config.state_dir
+        )
+        self.client = CodeupClient(self.integration)
+        self.store = YunxiaoReviewerStore(runtime.config.db_path)
+        runtime.add_router(
+            self._router(),
+            prefix="/plugins/yunxiao-reviewer",
+            tags=["yunxiao-reviewer"],
+            require_auth=not bool(config.webhook_secret),
+        )
+        runtime.add_task_preparer(self.id, self.prepare_task)
+        runtime.add_post_process_hook(self.id, self.post_process)
+        if config.poll_enabled:
+            poller = YunxiaoPoller(config, self.client, self.store, self.submit_change_request)
+            self.poller_task = asyncio.create_task(poller.run_forever())
+            logger.info(
+                "yunxiao reviewer poller started repos={} interval_sec={}",
+                ",".join(config.repos),
+                config.poll_interval_seconds,
+            )
+
+    async def shutdown(self) -> None:
+        if self.poller_task is not None:
+            self.poller_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.poller_task
+        if self.client is not None:
+            await self.client.aclose()
+        logger.info("yunxiao reviewer plugin shutdown finished")
+
+    def _router(self) -> APIRouter:
+        router = APIRouter()
+
+        @router.post("/webhook", status_code=202)
+        async def webhook(
+            request: Request,
+            codeup_event: Annotated[str | None, Header(alias="Codeup-Event")] = None,
+            codeup_token: Annotated[str | None, Header(alias="X-Codeup-Token")] = None,
+        ) -> dict[str, Any]:
+            if self.config is None or self.runtime is None:
+                raise HTTPException(status_code=503, detail="yunxiao reviewer plugin is not initialized")
+            body = await request.body()
+            try:
+                verify_webhook_token(
+                    header_token=codeup_token,
+                    query_token=request.query_params.get("token"),
+                    secret=self.config.webhook_secret,
+                )
+            except YunxiaoWebhookError as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+            try:
+                payload = json.loads(body.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise HTTPException(status_code=400, detail=f"invalid JSON payload: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="webhook payload must be a JSON object")
+            delivery_id = request.headers.get("X-Codeup-Delivery") or hashlib.sha256(body).hexdigest()
+            event = parse_codeup_event(
+                codeup_event,
+                delivery_id,
+                payload,
+                repos_by_id=repos_by_id(self.config.repos),
+            )
+            if event.action is not ReviewAction.REVIEW:
+                logger.info("yunxiao review admission declined delivery_id={} reason={}", delivery_id, event.reason)
+                return {"accepted": False, "delivery_id": delivery_id, "reason": event.reason}
+            return await self.dispatch_event(event)
+
+        return router
+
+    async def dispatch_event(self, event: ReviewEvent) -> dict[str, Any]:
+        assert self.config is not None
+        assert self.client is not None
+        change_request = event.change_request
+        if change_request is None:
+            raise HTTPException(status_code=400, detail="review event has no merge request")
+        settings = self.config.repos.get(change_request.repo)
+        if settings is None:
+            raise HTTPException(status_code=400, detail=f"repository is not configured: {change_request.repo}")
+        try:
+            live = await self.client.load_change_request(settings, change_request.iid)
+        except (YunxiaoApiError, httpx.HTTPError) as exc:
+            logger.warning("yunxiao webhook could not refresh {}: {}", change_request.key, exc)
+            raise HTTPException(status_code=503, detail="could not refresh the merge request") from exc
+        reason = self._ineligible(live, settings)
+        if reason is not None:
+            logger.info("yunxiao review admission declined {} reason={}", live.key, reason)
+            return {"accepted": False, "delivery_id": event.delivery_id, "reason": reason}
+        return await self.submit_change_request(live, event.source, delivery_id=event.delivery_id)
+
+    async def submit_change_request(
+        self, change_request: ChangeRequest, source: str, *, delivery_id: str | None = None
+    ) -> dict[str, Any]:
+        assert self.runtime is not None
+        task = self._task_for(change_request, source, delivery_id)
+        return await self.runtime.submit(task)
+
+    def _task_for(self, change_request: ChangeRequest, source: str, delivery_id: str | None) -> AgentTask:
+        assert self.config is not None
+        settings = self.config.repos[change_request.repo]
+        head = change_request.head_sha or delivery_id or "unknown"
+        dedupe_key = f"yunxiao:{change_request.repo}#{change_request.iid}@{head}"
+        context_key = f"yunxiao:{change_request.repo}#{change_request.iid}"
+        return AgentTask(
+            task_id="yunxiao-" + hashlib.sha256(dedupe_key.encode()).hexdigest()[:24],
+            action=TaskAction.RUN,
+            kind=REVIEW_KIND,
+            context_key=context_key,
+            prompt=f"Review {change_request.repo} merge request !{change_request.iid}.",
+            dedupe_key=dedupe_key,
+            workspace=change_request_workspace_ref(change_request, settings),
+            memory=settings.memory_access(change_request.repo),
+            metadata={
+                "plugin_id": self.id,
+                "change_request": change_request.model_dump(mode="json"),
+                "trigger": source,
+            },
+        )
+
+    async def prepare_task(
+        self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
+    ) -> AgentTask:
+        assert self.config is not None
+        assert self.client is not None
+        if task.action is not TaskAction.RUN:
+            return task
+        queued = ChangeRequest.model_validate(task.metadata["change_request"])
+        settings = self.config.repos.get(queued.repo)
+        if settings is None:
+            return task.model_copy(
+                update={"action": TaskAction.IGNORED, "prompt": ignored_prompt(queued, "repository is not configured")}
+            )
+        live = await self.client.load_change_request(settings, queued.iid)
+        reason = self._ineligible(live, settings)
+        if reason is not None:
+            return task.model_copy(
+                update={
+                    "action": TaskAction.IGNORED,
+                    "prompt": ignored_prompt(live, reason),
+                    "metadata": {**task.metadata, "change_request": live.model_dump(mode="json")},
+                }
+            )
+        return task.model_copy(
+            update={
+                "workspace": change_request_workspace_ref(live, settings),
+                "prompt": build_review_prompt(self.config, live, "{{NYANPASU_WORKTREE}}"),
+                "developer_instructions": build_review_instructions(self.config, live),
+                "instruction_docs": instruction_documents_for_repo(
+                    repo=live.repo,
+                    plugin_instruction_docs=self.config.instruction_docs,
+                    repo_settings=self.config.repos,
+                ),
+                "metadata": {**task.metadata, "change_request": live.model_dump(mode="json")},
+            }
+        )
+
+    def _ineligible(self, change_request: ChangeRequest, settings: YunxiaoRepoSettings) -> str | None:
+        if not change_request.is_open:
+            return f"merge request is {change_request.state}"
+        if change_request.draft:
+            return "merge request is a draft"
+        if not change_request.targets_any(settings.base_branches):
+            return f"target branch {change_request.target_branch} is not configured for review"
+        if change_request.source_repo_id not in {0, settings.repo_id}:
+            return "cross-project merge requests are not supported yet"
+        if not change_request.head_sha:
+            return "merge request has no source commit"
+        return None
+
+    async def post_process(self, task: AgentTask, result: TaskRunResult) -> None:
+        if self.config is None or self.client is None or self.store is None:
+            raise RuntimeError("yunxiao reviewer plugin is not initialized")
+        if task.kind != REVIEW_KIND or result.status != TaskStatus.COMPLETED:
+            return
+        content = result.final_message.strip()
+        if not content:
+            logger.info("yunxiao reviewer has no review body to publish task_id={}", task.task_id)
+            return
+        if not self.config.can_publish:
+            logger.info("yunxiao reviewer publication disabled task_id={} chars={}", task.task_id, len(content))
+            return
+        if self.store.was_published(task.task_id):
+            return
+        change_request = ChangeRequest.model_validate(task.metadata["change_request"])
+        settings = self.config.repos.get(change_request.repo)
+        if settings is None:
+            logger.warning("yunxiao reviewer cannot publish unconfigured repo={}", change_request.repo)
+            return
+        try:
+            response = await self.client.create_comment(
+                settings,
+                change_request.iid,
+                content,
+                patch_set_id=change_request.patch_set_id,
+            )
+        except (YunxiaoApiError, httpx.HTTPError):
+            logger.exception(
+                "yunxiao reviewer could not publish review repo={} iid={} task_id={}",
+                change_request.repo,
+                change_request.iid,
+                task.task_id,
+            )
+            return
+        comment_id = str(response.get("id") or response.get("commentId") or response.get("bizId") or "")
+        self.store.record_publication(
+            task_id=task.task_id,
+            repo=change_request.repo,
+            iid=change_request.iid,
+            head_sha=change_request.head_sha,
+            comment_id=comment_id,
+        )
+        logger.info(
+            "yunxiao reviewer published review repo={} iid={} head={} task_id={}",
+            change_request.repo,
+            change_request.iid,
+            change_request.head_sha[:12],
+            task.task_id,
+        )
+
+
+plugin = YunxiaoReviewerPlugin()
