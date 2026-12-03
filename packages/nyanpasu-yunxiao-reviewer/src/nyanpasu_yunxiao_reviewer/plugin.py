@@ -10,6 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from loguru import logger
 
 from nyanpasu.models import AgentTask, TaskAction, TaskStatus
+from nyanpasu_yunxiao.cli import YunxiaoCli
 from nyanpasu_yunxiao.client import CodeupClient
 from nyanpasu_yunxiao.errors import YunxiaoApiError, YunxiaoCliError
 from nyanpasu_yunxiao.instructions import instruction_documents_for_repo
@@ -59,6 +60,7 @@ class YunxiaoReviewerPlugin:
         self.config: YunxiaoReviewerConfig | None = None
         self.integration: YunxiaoIntegrationConfig | None = None
         self.runtime: PluginRuntime | None = None
+        self.cli: YunxiaoCli | None = None
         self.client: CodeupClient | None = None
         self.yx_llm: YxLlm | None = None
         self.store: YunxiaoReviewerStore | None = None
@@ -67,12 +69,28 @@ class YunxiaoReviewerPlugin:
     async def setup(self, runtime: PluginRuntime, config: BaseModel | dict[str, Any]) -> None:
         if not isinstance(config, YunxiaoReviewerConfig):
             config = YunxiaoReviewerConfig.model_validate(config)
-        self.config = config
         self.runtime = runtime
         self.integration = yunxiao_integration_from_config(
             runtime.config.integrations.get("yunxiao"), cwd=runtime.config.state_dir
         )
-        self.client = CodeupClient(self.integration)
+        self.cli = YunxiaoCli(self.integration)
+        self.client = CodeupClient(self.integration, runner=self.cli)
+        if config.auto_detect_agent and (not config.agent_login or not config.agent_user_id):
+            try:
+                user = await asyncio.to_thread(self.cli.auth_user)
+            except (YunxiaoApiError, YunxiaoCliError):
+                logger.exception("yunxiao reviewer could not auto-detect the CLI account")
+            else:
+                updates: dict[str, str] = {}
+                if not config.agent_login:
+                    login = user.get("username") or user.get("displayName")
+                    if login:
+                        updates["agent_login"] = login
+                if not config.agent_user_id and user.get("id"):
+                    updates["agent_user_id"] = user["id"]
+                if updates:
+                    config = config.model_copy(update=updates)
+        self.config = config
         self.yx_llm = (
             YxLlm(
                 self.integration,

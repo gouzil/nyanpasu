@@ -222,8 +222,10 @@ backend = "codex"
 
 [plugins.settings.yunxiao_reviewer]
 agent_name = "Nyanpasu"
-# agent_login = "your-codeup-login-or-display-name"
+# Optional; auto-detected from the logged-in `yunxiao` account.
+# agent_login = "your-codeup-username-or-display-name"
 # agent_user_id = "your-codeup-user-id"
+auto_detect_agent = true
 review_language = "Chinese"
 poll_enabled = true
 poll_interval_seconds = 600

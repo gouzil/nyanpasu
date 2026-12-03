@@ -139,6 +139,7 @@ async def setup_plugin(
     submit_review_opinion: bool = False,
     agent_login: str | None = None,
     agent_user_id: str | None = None,
+    auto_detect_agent: bool = False,
 ) -> tuple[YunxiaoReviewerPlugin, FakeRuntime]:
     runtime = FakeRuntime(tmp_path / "state.db", tmp_path)
     plugin = YunxiaoReviewerPlugin()
@@ -154,6 +155,7 @@ async def setup_plugin(
         poll_enabled=False,
         yx_llm_bin=None,
         submit_review_opinion=submit_review_opinion,
+        auto_detect_agent=auto_detect_agent,
         agent_login=agent_login,
         agent_user_id=agent_user_id,
     )
@@ -401,3 +403,17 @@ async def test_note_webhook_submits_comment_triggered_review(tmp_path: Path) -> 
     assert task.metadata["comment_id"] == "c1"
     assert task.metadata["trigger"] == "mention"
     assert task.metadata["comment_body"] == "existing finding"
+
+
+@pytest.mark.anyio
+async def test_setup_auto_detects_cli_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "nyanpasu_yunxiao.cli.YunxiaoCli.auth_user",
+        lambda self: {"id": "user-9", "username": "gouziya", "displayName": "gouziya"},
+    )
+
+    plugin, _ = await setup_plugin(tmp_path, auto_detect_agent=True)
+
+    assert plugin.config is not None
+    assert plugin.config.agent_user_id == "user-9"
+    assert plugin.config.agent_login == "gouziya"

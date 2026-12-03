@@ -19,6 +19,7 @@ class YunxiaoReviewerConfig(YunxiaoReviewerModel):
     agent_name: str = "Nyanpasu"
     agent_login: str | None = None
     agent_user_id: str | None = None
+    auto_detect_agent: bool = True
     review_language: str = "Chinese"
     webhook_secret: str | None = Field(default=None, repr=False)
     instruction_docs: tuple[InstructionDocumentSettings, ...] = ()

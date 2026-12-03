@@ -20,8 +20,10 @@ backend = "codex"
 
 [plugins.settings.yunxiao_reviewer]
 agent_name = "Nyanpasu"
-agent_login = "your-codeup-login-or-display-name"
-agent_user_id = "your-codeup-user-id"
+# Optional; when omitted, the plugin reads the logged-in `yunxiao` account.
+# agent_login = "your-codeup-username-or-display-name"
+# agent_user_id = "your-codeup-user-id"
+auto_detect_agent = true
 review_language = "Chinese"
 poll_enabled = true
 poll_interval_seconds = 600
@@ -72,7 +74,9 @@ For LLM-oriented MR context and review publication, install [`yx-llm`](https://g
 
 ## Mentions and review commands
 
-When `agent_login` and/or `agent_user_id` are configured, a new or edited MR comment that mentions the agent or contains a standalone `/review` triggers a review. The service reads Codeup `Note Hook` deliveries and also polls comments when `poll_comments = true`. Comments authored by the configured agent are ignored.
+By default the reviewer asks `yunxiao auth status --json user` for the service account's username and user ID, so `@your-account` is recognized without extra config. Set `agent_login` / `agent_user_id` explicitly to override it, or set `auto_detect_agent = false` to require explicit values. `agent_name` is only the reviewer persona used in prompts; it is not the Codeup account name.
+
+A new or edited MR comment that mentions the agent or contains a standalone `/review` triggers a review. The service reads Codeup `Note Hook` deliveries and also polls comments when `poll_comments = true`. Comments authored by the configured agent are ignored.
 
 The final message is posted as a reply in the triggering thread when the task came from a comment; otherwise it is a global comment. Inline findings are published separately. Use `yunxiao auth status --json` to find the service account's user ID.
 

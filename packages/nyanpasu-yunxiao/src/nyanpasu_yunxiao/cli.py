@@ -50,6 +50,39 @@ class YunxiaoCli:
         ]
         if json_body is not None:
             args.extend(["--body", json.dumps(json_body, ensure_ascii=False, separators=(",", ":"))])
+        output = self._run(args, method=method, path=full_path)
+        if not output:
+            return None
+        try:
+            return json.loads(output)
+        except json.JSONDecodeError as exc:
+            raise YunxiaoCliError(f"yunxiao api {method} {full_path} returned non-JSON output: {output[:500]}") from exc
+
+    def auth_user(self) -> dict[str, str]:
+        """Return the CLI account's user id, username, and display name."""
+        args = [
+            self.bin,
+            "auth",
+            "status",
+            "--json",
+            "user",
+            "--plain",
+            "--endpoint",
+            self.endpoint,
+            "--organization",
+            self.organization,
+        ]
+        output = self._run(args, method="GET", path="auth status")
+        try:
+            data = json.loads(output)
+        except json.JSONDecodeError as exc:
+            raise YunxiaoCliError(f"yunxiao auth status returned non-JSON output: {output[:500]}") from exc
+        user = data.get("user") if isinstance(data, dict) else None
+        if not isinstance(user, dict):
+            raise YunxiaoCliError("yunxiao auth status did not return a user")
+        return {key: str(value) for key, value in user.items() if value is not None}
+
+    def _run(self, args: list[str], *, method: str, path: str) -> str:
         try:
             proc = subprocess.run(
                 args,
@@ -61,16 +94,10 @@ class YunxiaoCli:
         except FileNotFoundError as exc:
             raise YunxiaoCliError(f"{self.bin} was not found on PATH") from exc
         except subprocess.TimeoutExpired as exc:
-            raise YunxiaoCliError(f"{self.bin} api {method} {full_path} timed out") from exc
+            raise YunxiaoCliError(f"{self.bin} {method} {path} timed out") from exc
         if proc.returncode != 0:
-            raise _api_error(method, full_path, proc.stderr or proc.stdout)
-        output = proc.stdout.strip()
-        if not output:
-            return None
-        try:
-            return json.loads(output)
-        except json.JSONDecodeError as exc:
-            raise YunxiaoCliError(f"yunxiao api {method} {full_path} returned non-JSON output: {output[:500]}") from exc
+            raise _api_error(method, path, proc.stderr or proc.stdout)
+        return proc.stdout.strip()
 
 
 def _endpoint_host(endpoint: str) -> str:
