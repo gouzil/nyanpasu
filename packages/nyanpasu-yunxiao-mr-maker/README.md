@@ -34,6 +34,7 @@ repo_id = 1234567
 local_path = "/path/to/repo"
 git_remote = "https://codeup.aliyun.com/your-organization/project/repo.git"
 base_branches = ["main"]
+pipeline_ids = [123456] # Optional Flow pipelines used for follow-up CI evidence.
 ```
 
 The agent needs Git push access to `git_remote`; the plugin token is used only for OpenAPI calls. `dry_run = true` asks the agent to commit locally without pushing or creating a merge request.
@@ -59,4 +60,4 @@ The agent ends with `MR_READY: <branch>` after pushing. The service then creates
 
 ## Follow-up
 
-When `follow_up_enabled = true`, the plugin records the merge requests it created and polls them every `follow_up_interval_seconds`. New activity submits a `yunxiao_mr_maker.followup` task on the same context and branch workspace. Follow-up work pushes to the existing branch and never opens another merge request. The poller uses merge request state, head, comment counts, and update time as its digest; comment bodies are not fetched by this version.
+When `follow_up_enabled = true`, the plugin records the merge requests it created and polls them every `follow_up_interval_seconds`. New activity submits a `yunxiao_mr_maker.followup` task on the same context and branch workspace. Follow-up work pushes to the existing branch and never opens another merge request. The poller uses merge request state, head, comment counts, Flow CI status, and update time as its digest. Follow-up prompts include the current unresolved comments and Flow CI status/logs when `pipeline_ids` are configured.

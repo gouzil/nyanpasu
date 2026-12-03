@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
     from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
     from nyanpasu_yunxiao_reviewer.store import YunxiaoReviewerStore
 
-Submit = Callable[[ChangeRequest, str], Awaitable[dict]]
+Submit = Callable[[ChangeRequest, str, str | None], Awaitable[dict]]
 
 
 class YunxiaoPoller:
@@ -75,11 +76,24 @@ class YunxiaoPoller:
         if not merge_request.head_sha:
             logger.warning("yunxiao poller found no head for repo={} iid={}", repo.repo, listed.iid)
             return
-        changed, first = self.store.observe(
+        ci_status: str | None = None
+        if repo.pipeline_ids:
+            try:
+                ci = await self.client.flow_ci_snapshot(
+                    repo,
+                    merge_request,
+                    max_runs=self.config.ci_max_runs,
+                    log_jobs=self.config.ci_log_jobs,
+                )
+                ci_status = ci.status if ci is not None else ""
+            except Exception:
+                logger.exception("yunxiao poller could not read Flow CI repo={} iid={}", repo.repo, merge_request.iid)
+        changed, first, head_changed, ci_changed = self.store.observe(
             repo=repo.repo,
             iid=merge_request.iid,
             head_sha=merge_request.head_sha,
             updated_at=merge_request.updated_at,
+            ci_status=ci_status,
         )
         if not changed:
             return
@@ -91,14 +105,20 @@ class YunxiaoPoller:
                 merge_request.head_sha[:12],
             )
             return
+        trigger = "poll"
+        delivery_id: str | None = None
+        if not head_changed and ci_changed:
+            trigger = "ci_changed"
+            delivery_id = f"{merge_request.head_sha}:{ci_status}:{int(time.time())}"
         try:
-            await self.submit(merge_request, "poll")
+            await self.submit(merge_request, trigger, delivery_id)
         except Exception:
             self.store.forget(repo=repo.repo, iid=merge_request.iid)
             raise
         logger.info(
-            "yunxiao poller submitted review repo={} iid={} head={}",
+            "yunxiao poller submitted review repo={} iid={} head={} trigger={}",
             repo.repo,
             merge_request.iid,
             merge_request.head_sha[:12],
+            trigger,
         )

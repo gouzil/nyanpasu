@@ -227,12 +227,17 @@ poll_interval_seconds = 600
 poll_review_existing = false
 dry_run = false
 post_reviews = true
+inline_comments = true
+max_inline_comments = 20
+ci_max_runs = 10
+ci_log_jobs = 3
 
 [plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo"]
 repo_id = 1234567
 local_path = "/path/to/repo"
 git_remote = "https://codeup.aliyun.com/your-organization/project/repo.git"
 base_branches = ["main"]
+# pipeline_ids = [123456]
 
 [tasks.kinds."yunxiao_mr_maker.create".execution]
 backend = "codex"
@@ -247,9 +252,12 @@ dry_run = false
 draft = false
 follow_up_enabled = true
 follow_up_interval_seconds = 600
+ci_max_runs = 10
+ci_log_jobs = 3
 
 [plugins.settings.yunxiao_mr_maker.repos."your-organization/project/repo"]
 repo_id = 1234567
 local_path = "/path/to/repo"
 git_remote = "https://codeup.aliyun.com/your-organization/project/repo.git"
 base_branches = ["main"]
+# pipeline_ids = [123456]

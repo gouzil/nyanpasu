@@ -7,7 +7,13 @@ import pytest
 from fastapi import FastAPI
 
 from nyanpasu.models import AgentTask, TaskAction, TaskRunResult, TaskStatus
-from nyanpasu_yunxiao.models import ChangedFile, ChangeRequest
+from nyanpasu_yunxiao.models import (
+    ChangedFile,
+    ChangeRequest,
+    ChangeRequestComment,
+    FlowCISnapshot,
+    FlowJob,
+)
 from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.plugin import YunxiaoReviewerPlugin
 
@@ -53,13 +59,24 @@ class FakeRuntime:
 class FakeCodeupClient:
     def __init__(self, change_request: ChangeRequest) -> None:
         self.change_request = change_request
-        self.comments: list[tuple[int, str, str]] = []
+        self.comments: list[tuple[int, str, dict[str, Any]]] = []
 
     async def load_change_request(self, repo: Any, iid: int) -> ChangeRequest:
         return self.change_request
 
-    async def create_comment(self, repo: Any, iid: int, content: str, *, patch_set_id: str = "") -> dict[str, Any]:
-        self.comments.append((iid, content, patch_set_id))
+    async def list_comments(self, repo: Any, iid: int) -> tuple[ChangeRequestComment, ...]:
+        return (ChangeRequestComment(comment_id="c1", content="existing finding", author="alice"),)
+
+    async def flow_ci_snapshot(self, repo: Any, mr: Any, **kwargs: Any) -> FlowCISnapshot | None:
+        return FlowCISnapshot(
+            pipeline_id=9,
+            run_id=41,
+            status="FAIL",
+            failing_jobs=(FlowJob(job_id=2, name="test", status="FAIL"),),
+        )
+
+    async def create_comment(self, repo: Any, iid: int, content: str, **kwargs: Any) -> dict[str, Any]:
+        self.comments.append((iid, content, kwargs))
         return {"id": "comment-1"}
 
     async def aclose(self) -> None:
@@ -176,7 +193,49 @@ async def test_prepare_task_pins_workspace_and_builds_review_prompt(tmp_path: Pa
     assert prepared.workspace.revision == "head-sha"
     assert "{{NYANPASU_WORKTREE}}" in prepared.prompt
     assert "src/app.py" in prepared.prompt
+    assert "existing finding" in prepared.prompt
+    assert "Flow pipeline 9, run 41: FAIL" in prepared.prompt
     assert "Yunxiao Codeup merge request" in prepared.developer_instructions
+    assert ".nyanpasu-review.json" in prepared.developer_instructions
+
+
+@pytest.mark.anyio
+async def test_post_process_publishes_inline_findings(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path)
+    fake = FakeCodeupClient(make_change_request())
+    plugin.client = cast("CodeupClient", fake)
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    (worktree / ".nyanpasu-review.json").write_text(
+        '{"findings":[{"path":"src/app.py","line":9,"severity":"high","body":"handle the empty list"}]}',
+        encoding="utf-8",
+    )
+    mr = make_change_request(
+        changed_files=(ChangedFile(path="src/app.py", old_path="src/app.py", additions=4, deletions=1),),
+        base_patch_set_id="base-ps",
+    )
+    task = plugin._task_for(mr, "test", "delivery-1")
+    result = TaskRunResult(
+        task_id=task.task_id,
+        status=TaskStatus.COMPLETED,
+        backend="codex",
+        thread_id=None,
+        turn_id=None,
+        final_message="Summary.",
+        session_worktree=worktree,
+    )
+
+    await plugin.post_process(task, result)
+
+    inline = [item for item in fake.comments if item[2].get("comment_type") == "INLINE_COMMENT"]
+    assert len(inline) == 1
+    iid, body, kwargs = inline[0]
+    assert iid == 7
+    assert body == "[high] handle the empty list"
+    assert kwargs["file_path"] == "src/app.py"
+    assert kwargs["line_number"] == 9
+    assert kwargs["from_patch_set_id"] == "base-ps"
+    assert kwargs["to_patch_set_id"] == "head-ps"
 
 
 @pytest.mark.anyio
@@ -197,5 +256,5 @@ async def test_post_process_publishes_once(tmp_path: Path) -> None:
     await plugin.post_process(task, result)
     await plugin.post_process(task, result)
 
-    assert fake.comments == [(7, "## Review\n\nLooks good.", "head-ps")]
+    assert fake.comments == [(7, "## Review\n\nLooks good.", {"patch_set_id": "head-ps"})]
     assert plugin.store is not None and plugin.store.was_published(task.task_id)

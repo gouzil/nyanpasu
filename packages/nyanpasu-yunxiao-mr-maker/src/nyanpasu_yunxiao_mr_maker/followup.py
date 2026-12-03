@@ -20,7 +20,7 @@ from nyanpasu_yunxiao_mr_maker.prompt import build_follow_up_instructions, build
 
 if TYPE_CHECKING:
     from nyanpasu_yunxiao.client import CodeupClient
-    from nyanpasu_yunxiao.models import ChangeRequest
+    from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, FlowCISnapshot
     from nyanpasu_yunxiao_mr_maker.store import YunxiaoMrMakerStore
 
 Submit = Callable[[AgentTask], Awaitable[dict]]
@@ -90,7 +90,24 @@ class YunxiaoMrMakerFollowUpPoller:
                     record.mr_iid,
                 )
                 continue
-            digest = merge_request_digest(mr)
+            comments = ()
+            try:
+                comments = (await self.client.list_comments(settings, record.mr_iid, resolved=False))[-50:]
+            except Exception:
+                logger.exception("yunxiao mr maker could not read comments mr={}", record.mr_iid)
+            ci = None
+            if settings.pipeline_ids:
+                try:
+                    ci = await self.client.flow_ci_snapshot(
+                        settings,
+                        mr,
+                        max_runs=self.config.ci_max_runs,
+                        log_jobs=self.config.ci_log_jobs,
+                    )
+                except Exception:
+                    logger.exception("yunxiao mr maker could not read Flow CI mr={}", record.mr_iid)
+                    continue
+            digest = merge_request_digest(mr, ci_status=ci.status if ci is not None else "")
             if not record.last_digest:
                 await asyncio.to_thread(
                     self.store.update_managed_cursor,
@@ -101,7 +118,7 @@ class YunxiaoMrMakerFollowUpPoller:
                 continue
             if record.last_digest == digest:
                 continue
-            task = build_follow_up_task(self.config, record, mr)
+            task = build_follow_up_task(self.config, record, mr, comments=comments, ci=ci)
             result = await self.submit(task)
             accepted = bool(result.get("accepted", False))
             submitted += int(accepted)
@@ -126,6 +143,9 @@ def build_follow_up_task(
     config: YunxiaoMrMakerConfig,
     record: ManagedMergeRequest,
     mr: ChangeRequest,
+    *,
+    comments: tuple[ChangeRequestComment, ...] = (),
+    ci: FlowCISnapshot | None = None,
 ) -> AgentTask:
     settings = config.repos[record.repo]
     publish = MergeRequestPublishMetadata(
@@ -152,7 +172,13 @@ def build_follow_up_task(
         task_id=task_id,
         action=TaskAction.RUN,
         context_key=record.context_key,
-        prompt=build_follow_up_prompt(publish=publish, mr=mr, include_original_task=True),
+        prompt=build_follow_up_prompt(
+            publish=publish,
+            mr=mr,
+            comments=comments,
+            ci=ci,
+            include_original_task=True,
+        ),
         developer_instructions=instructions,
         instruction_docs=instruction_documents_for_repo(
             repo=record.repo,
@@ -176,5 +202,5 @@ def build_follow_up_task(
     )
 
 
-def merge_request_digest(mr: ChangeRequest) -> str:
-    return f"{mr.state}:{mr.head_sha}:{mr.total_comments}:{mr.unresolved_comments}:{mr.updated_at}"
+def merge_request_digest(mr: ChangeRequest, *, ci_status: str = "") -> str:
+    return f"{mr.state}:{mr.head_sha}:{mr.total_comments}:{mr.unresolved_comments}:{mr.updated_at}:{ci_status}"

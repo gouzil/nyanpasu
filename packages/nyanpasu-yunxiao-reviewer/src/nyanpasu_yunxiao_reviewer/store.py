@@ -22,6 +22,7 @@ class YunxiaoReviewerStore:
                     repo TEXT NOT NULL,
                     iid INTEGER NOT NULL,
                     head_sha TEXT NOT NULL,
+                    ci_status TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
                     observed_at REAL NOT NULL,
                     PRIMARY KEY (repo, iid)
@@ -36,27 +37,41 @@ class YunxiaoReviewerStore:
                 );
                 """
             )
+            columns = {row[1] for row in db.execute("PRAGMA table_info(yunxiao_reviewer_heads)")}
+            if "ci_status" not in columns:
+                db.execute("ALTER TABLE yunxiao_reviewer_heads ADD COLUMN ci_status TEXT NOT NULL DEFAULT ''")
 
-    def observe(self, *, repo: str, iid: int, head_sha: str, updated_at: str) -> tuple[bool, bool]:
-        """Record a head and report (changed, first observation)."""
+    def observe(
+        self, *, repo: str, iid: int, head_sha: str, updated_at: str, ci_status: str | None = None
+    ) -> tuple[bool, bool, bool, bool]:
+        """Record a head and CI status, reporting (changed, first, head_changed, ci_changed).
+
+        ``ci_status=None`` means CI was not observed this cycle; keep the stored value.
+        """
         with closing(self._connect()) as db, db:
             row = db.execute(
-                "SELECT head_sha FROM yunxiao_reviewer_heads WHERE repo = ? AND iid = ?", (repo, iid)
+                "SELECT head_sha, ci_status FROM yunxiao_reviewer_heads WHERE repo = ? AND iid = ?", (repo, iid)
             ).fetchone()
-            if row is not None and row[0] == head_sha:
-                return False, False
+            first = row is None
+            head_changed = first or row[0] != head_sha
+            if ci_status is None:
+                ci_status = row[1] if row is not None else ""
+            ci_changed = not first and row[1] != ci_status
+            if not head_changed and not ci_changed:
+                return False, False, False, False
             db.execute(
                 """
-                INSERT INTO yunxiao_reviewer_heads (repo, iid, head_sha, updated_at, observed_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO yunxiao_reviewer_heads (repo, iid, head_sha, ci_status, updated_at, observed_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(repo, iid) DO UPDATE SET
                     head_sha = excluded.head_sha,
+                    ci_status = excluded.ci_status,
                     updated_at = excluded.updated_at,
                     observed_at = excluded.observed_at
                 """,
-                (repo, iid, head_sha, updated_at, time.time()),
+                (repo, iid, head_sha, ci_status, updated_at, time.time()),
             )
-        return True, row is None
+        return True, first, head_changed, ci_changed
 
     def forget(self, *, repo: str, iid: int) -> None:
         with closing(self._connect()) as db, db:

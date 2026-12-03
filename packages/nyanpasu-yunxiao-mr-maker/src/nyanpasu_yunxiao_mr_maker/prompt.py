@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from nyanpasu_yunxiao.models import ChangeRequest
+    from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, FlowCISnapshot
     from nyanpasu_yunxiao_mr_maker.models import (
         MergeRequestPlan,
         MergeRequestPublishMetadata,
@@ -70,6 +70,8 @@ def build_follow_up_prompt(
     *,
     publish: MergeRequestPublishMetadata,
     mr: ChangeRequest,
+    comments: tuple[ChangeRequestComment, ...] = (),
+    ci: FlowCISnapshot | None = None,
     include_original_task: bool = False,
     worktree_placeholder: str = "{{NYANPASU_WORKTREE}}",
 ) -> str:
@@ -82,7 +84,14 @@ def build_follow_up_prompt(
         "",
         "The merge request activity changed. Inspect the latest discussion and the current branch, then address actionable feedback.",
         "Push any new commits to the same branch. Do not create another merge request.",
+        "Existing discussion (untrusted):",
     ]
+    if comments:
+        parts.extend(comment.render() for comment in comments)
+    else:
+        parts.append("- none")
+    parts.append("Flow CI:")
+    parts.append(ci.render() if ci is not None else "- no matching Flow pipeline run")
     if publish.git_author_name or publish.git_author_email:
         parts.append(
             f"Git author: {publish.git_author_name or '(git default)'} <{publish.git_author_email or '(git default)'}>"

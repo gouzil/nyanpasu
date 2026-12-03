@@ -24,6 +24,8 @@ class YunxiaoMrMakerConfig(YunxiaoMrMakerModel):
     draft: bool = False
     follow_up_enabled: bool = True
     follow_up_interval_seconds: int = Field(default=600, gt=0)
+    ci_max_runs: int = Field(default=10, ge=1, le=50)
+    ci_log_jobs: int = Field(default=3, ge=0, le=10)
     git_author_name: str | None = None
     git_author_email: str | None = None
     extra_prompt: str = ""

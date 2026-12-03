@@ -25,6 +25,10 @@ class YunxiaoReviewerConfig(YunxiaoReviewerModel):
     poll_review_existing: bool = False
     dry_run: bool = False
     post_reviews: bool = True
+    inline_comments: bool = True
+    max_inline_comments: int = Field(default=20, ge=0, le=100)
+    ci_max_runs: int = Field(default=10, ge=1, le=50)
+    ci_log_jobs: int = Field(default=3, ge=0, le=10)
 
     @field_validator("repos", mode="after")
     @classmethod
@@ -34,3 +38,10 @@ class YunxiaoReviewerConfig(YunxiaoReviewerModel):
     @property
     def can_publish(self) -> bool:
         return self.post_reviews and not self.dry_run
+
+
+class ReviewFinding(YunxiaoReviewerModel):
+    path: str = Field(min_length=1)
+    line: int = Field(gt=0)
+    body: str = Field(min_length=1)
+    severity: str = "medium"

@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from nyanpasu_yunxiao.models import ChangeRequest, PatchSet
+from nyanpasu_yunxiao.models import ChangeRequest, FlowCISnapshot, FlowJob, PatchSet
 from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.poller import YunxiaoPoller
 from nyanpasu_yunxiao_reviewer.store import YunxiaoReviewerStore
@@ -15,9 +15,18 @@ if TYPE_CHECKING:
     from nyanpasu_yunxiao.client import CodeupClient
 
 
-def make_config(tmp_path: Path, *, review_existing: bool = False) -> YunxiaoReviewerConfig:
+def make_config(
+    tmp_path: Path, *, review_existing: bool = False, pipeline_ids: tuple[int, ...] = ()
+) -> YunxiaoReviewerConfig:
     return YunxiaoReviewerConfig(
-        repos={"org/proj/repo": {"repo_id": 42, "local_path": tmp_path / "repo", "base_branches": ["main"]}},
+        repos={
+            "org/proj/repo": {
+                "repo_id": 42,
+                "local_path": tmp_path / "repo",
+                "base_branches": ["main"],
+                "pipeline_ids": pipeline_ids,
+            }
+        },
         poll_review_existing=review_existing,
         poll_enabled=False,
     )
@@ -38,8 +47,9 @@ def make_mr(head_sha: str) -> ChangeRequest:
 
 
 class FakeClient:
-    def __init__(self, change_request: ChangeRequest) -> None:
+    def __init__(self, change_request: ChangeRequest, *, ci_status: str = "") -> None:
         self.change_request = change_request
+        self.ci_status = ci_status
 
     async def list_open_change_requests(self, repo: Any) -> list[ChangeRequest]:
         return [self.change_request]
@@ -52,6 +62,16 @@ class FakeClient:
             PatchSet(commit_id=self.change_request.head_sha, patch_set_id="ps", version_no=1, item_type="MERGE_SOURCE"),
         )
 
+    async def flow_ci_snapshot(self, repo: Any, mr: ChangeRequest, **kwargs: Any) -> FlowCISnapshot | None:
+        if not self.ci_status:
+            return None
+        return FlowCISnapshot(
+            pipeline_id=9,
+            run_id=41,
+            status=self.ci_status,
+            failing_jobs=(FlowJob(job_id=2, name="test", status="FAIL"),) if self.ci_status == "FAIL" else (),
+        )
+
 
 @pytest.mark.anyio
 async def test_poller_baselines_then_submits_new_heads(tmp_path: Path) -> None:
@@ -59,7 +79,7 @@ async def test_poller_baselines_then_submits_new_heads(tmp_path: Path) -> None:
     store = YunxiaoReviewerStore(tmp_path / "state.db")
     submitted: list[tuple[ChangeRequest, str]] = []
 
-    async def submit(change_request: ChangeRequest, source: str) -> dict[str, Any]:
+    async def submit(change_request: ChangeRequest, source: str, delivery_id: str | None = None) -> dict[str, Any]:
         submitted.append((change_request, source))
         return {"accepted": True}
 
@@ -82,7 +102,7 @@ async def test_poller_reviews_existing_when_configured(tmp_path: Path) -> None:
     store = YunxiaoReviewerStore(tmp_path / "state.db")
     submitted: list[ChangeRequest] = []
 
-    async def submit(change_request: ChangeRequest, source: str) -> dict[str, Any]:
+    async def submit(change_request: ChangeRequest, source: str, delivery_id: str | None = None) -> dict[str, Any]:
         submitted.append(change_request)
         return {"accepted": True}
 
@@ -91,3 +111,26 @@ async def test_poller_reviews_existing_when_configured(tmp_path: Path) -> None:
     await poller.run_cycle()
 
     assert [item.head_sha for item in submitted] == ["head-1"]
+
+
+@pytest.mark.anyio
+async def test_poller_submits_ci_change_without_new_head(tmp_path: Path) -> None:
+    client = FakeClient(make_mr("head-1"), ci_status="FAIL")
+    store = YunxiaoReviewerStore(tmp_path / "state.db")
+    submitted: list[tuple[ChangeRequest, str, str | None]] = []
+
+    async def submit(change_request: ChangeRequest, source: str, delivery_id: str | None = None) -> dict[str, Any]:
+        submitted.append((change_request, source, delivery_id))
+        return {"accepted": True}
+
+    poller = YunxiaoPoller(make_config(tmp_path, pipeline_ids=(9,)), cast("CodeupClient", client), store, submit)
+
+    await poller.run_cycle()
+    assert submitted == []
+
+    client.ci_status = "SUCCESS"
+    await poller.run_cycle()
+
+    assert len(submitted) == 1
+    assert submitted[0][1] == "ci_changed"
+    assert submitted[0][2] is not None

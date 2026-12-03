@@ -29,12 +29,17 @@ poll_interval_seconds = 600
 poll_review_existing = false
 dry_run = false
 post_reviews = true
+inline_comments = true
+max_inline_comments = 20
+ci_max_runs = 10
+ci_log_jobs = 3
 
 [plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo"]
 repo_id = 1234567
 local_path = "/path/to/repo"
 git_remote = "https://codeup.aliyun.com/your-organization/project/repo.git"
 base_branches = ["main"]
+pipeline_ids = [123456] # Optional Flow pipelines used for CI evidence.
 ```
 
 `repo_id` is the numeric Codeup repository ID. `local_path` must be a Git checkout that can fetch the configured remote; the service creates one worktree per merge request context and resets it to the reviewed head.
@@ -52,6 +57,10 @@ When `webhook_secret` is set, the plugin accepts the secret from `X-Codeup-Token
 
 Polling is enabled by default. The first cycle records the current head of each open merge request without reviewing it. Later head changes are submitted once. Set `poll_review_existing = true` to review open merge requests on the first cycle. Polling and webhooks share the head-based dedupe key, so the same head is reviewed once.
 
-## Publication
+## Comments, inline findings, and Flow CI
 
-`post_reviews = true` posts the agent's final message as a global comment. `dry_run = true` disables publication and logs only the review size. The plugin never posts inline comments or resolves discussions yet.
+The reviewer reads existing global and inline comments and includes them in the turn input, so it can avoid duplicating known findings. When `inline_comments = true`, the agent writes verified findings to `.nyanpasu-review.json` in the worktree; the service posts each entry as an inline comment and the final message as the global summary. `max_inline_comments` bounds publication.
+
+Configured `pipeline_ids` add Flow CI evidence: the latest matching run status, failing jobs, and bounded job logs are included in the prompt. A CI status change for an already-reviewed head submits a `ci_changed` follow-up review. `ci_max_runs` bounds run matching and `ci_log_jobs` bounds log reads.
+
+`post_reviews = true` enables publication. `dry_run = true` disables all writes. The plugin never resolves or deletes discussions.

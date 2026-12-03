@@ -28,9 +28,10 @@ from nyanpasu_yunxiao_reviewer.events import (
     repos_by_id,
     verify_webhook_token,
 )
-from nyanpasu_yunxiao_reviewer.models import REVIEW_KIND, YunxiaoReviewerConfig
+from nyanpasu_yunxiao_reviewer.models import REVIEW_KIND, ReviewFinding, YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.poller import YunxiaoPoller
 from nyanpasu_yunxiao_reviewer.prompt import (
+    INLINE_FINDINGS_FILE,
     build_review_instructions,
     build_review_prompt,
     ignored_prompt,
@@ -38,6 +39,8 @@ from nyanpasu_yunxiao_reviewer.prompt import (
 from nyanpasu_yunxiao_reviewer.store import YunxiaoReviewerStore
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pydantic import BaseModel
 
     from nyanpasu.models import AgentContext, TaskRunResult
@@ -155,7 +158,7 @@ class YunxiaoReviewerPlugin:
         return await self.submit_change_request(live, event.source, delivery_id=event.delivery_id)
 
     async def submit_change_request(
-        self, change_request: ChangeRequest, source: str, *, delivery_id: str | None = None
+        self, change_request: ChangeRequest, source: str, delivery_id: str | None = None
     ) -> dict[str, Any]:
         assert self.runtime is not None
         task = self._task_for(change_request, source, delivery_id)
@@ -166,6 +169,8 @@ class YunxiaoReviewerPlugin:
         settings = self.config.repos[change_request.repo]
         head = change_request.head_sha or delivery_id or "unknown"
         dedupe_key = f"yunxiao:{change_request.repo}#{change_request.iid}@{head}"
+        if source == "ci_changed" and delivery_id:
+            dedupe_key = f"{dedupe_key}:ci:{delivery_id}"
         context_key = f"yunxiao:{change_request.repo}#{change_request.iid}"
         return AgentTask(
             task_id="yunxiao-" + hashlib.sha256(dedupe_key.encode()).hexdigest()[:24],
@@ -206,10 +211,33 @@ class YunxiaoReviewerPlugin:
                     "metadata": {**task.metadata, "change_request": live.model_dump(mode="json")},
                 }
             )
+        comments = ()
+        try:
+            comments = (await self.client.list_comments(settings, live.iid))[-50:]
+        except Exception:
+            logger.exception("yunxiao reviewer could not read comments for {}", live.key)
+        ci = None
+        try:
+            ci = await self.client.flow_ci_snapshot(
+                settings,
+                live,
+                max_runs=self.config.ci_max_runs,
+                log_jobs=self.config.ci_log_jobs,
+            )
+        except Exception:
+            logger.exception("yunxiao reviewer could not read Flow CI for {}", live.key)
+        trigger = str(task.metadata.get("trigger") or "")
         return task.model_copy(
             update={
                 "workspace": change_request_workspace_ref(live, settings),
-                "prompt": build_review_prompt(self.config, live, "{{NYANPASU_WORKTREE}}"),
+                "prompt": build_review_prompt(
+                    self.config,
+                    live,
+                    "{{NYANPASU_WORKTREE}}",
+                    comments=comments,
+                    ci=ci,
+                    trigger=trigger,
+                ),
                 "developer_instructions": build_review_instructions(self.config, live),
                 "instruction_docs": instruction_documents_for_repo(
                     repo=live.repo,
@@ -238,12 +266,8 @@ class YunxiaoReviewerPlugin:
             raise RuntimeError("yunxiao reviewer plugin is not initialized")
         if task.kind != REVIEW_KIND or result.status != TaskStatus.COMPLETED:
             return
-        content = result.final_message.strip()
-        if not content:
-            logger.info("yunxiao reviewer has no review body to publish task_id={}", task.task_id)
-            return
         if not self.config.can_publish:
-            logger.info("yunxiao reviewer publication disabled task_id={} chars={}", task.task_id, len(content))
+            logger.info("yunxiao reviewer publication disabled task_id={}", task.task_id)
             return
         if self.store.was_published(task.task_id):
             return
@@ -252,22 +276,35 @@ class YunxiaoReviewerPlugin:
         if settings is None:
             logger.warning("yunxiao reviewer cannot publish unconfigured repo={}", change_request.repo)
             return
-        try:
-            response = await self.client.create_comment(
-                settings,
-                change_request.iid,
-                content,
-                patch_set_id=change_request.patch_set_id,
+        content = result.final_message.strip()[:65000]
+        comment_id = ""
+        if content:
+            try:
+                response = await self.client.create_comment(
+                    settings,
+                    change_request.iid,
+                    content,
+                    patch_set_id=change_request.patch_set_id,
+                )
+            except (YunxiaoApiError, httpx.HTTPError):
+                logger.exception(
+                    "yunxiao reviewer could not publish global review repo={} iid={} task_id={}",
+                    change_request.repo,
+                    change_request.iid,
+                    task.task_id,
+                )
+                return
+            comment_id = str(
+                response.get("comment_biz_id")
+                or response.get("id")
+                or response.get("commentId")
+                or response.get("bizId")
+                or ""
             )
-        except (YunxiaoApiError, httpx.HTTPError):
-            logger.exception(
-                "yunxiao reviewer could not publish review repo={} iid={} task_id={}",
-                change_request.repo,
-                change_request.iid,
-                task.task_id,
-            )
+        inline_count = await self._publish_inline(change_request, settings, result)
+        if not content and inline_count == 0:
+            logger.info("yunxiao reviewer had no review body or inline findings task_id={}", task.task_id)
             return
-        comment_id = str(response.get("id") or response.get("commentId") or response.get("bizId") or "")
         self.store.record_publication(
             task_id=task.task_id,
             repo=change_request.repo,
@@ -276,12 +313,98 @@ class YunxiaoReviewerPlugin:
             comment_id=comment_id,
         )
         logger.info(
-            "yunxiao reviewer published review repo={} iid={} head={} task_id={}",
+            "yunxiao reviewer published review repo={} iid={} head={} task_id={} inline={}",
             change_request.repo,
             change_request.iid,
             change_request.head_sha[:12],
             task.task_id,
+            inline_count,
         )
+
+    async def _publish_inline(
+        self,
+        change_request: ChangeRequest,
+        settings: YunxiaoRepoSettings,
+        result: TaskRunResult,
+    ) -> int:
+        assert self.config is not None
+        assert self.client is not None
+        if not self.config.inline_comments or self.config.max_inline_comments <= 0:
+            return 0
+        if not change_request.patch_set_id or not change_request.base_patch_set_id:
+            logger.warning("yunxiao reviewer cannot publish inline comments without patch set ids")
+            return 0
+        findings = load_review_findings(
+            result.session_worktree,
+            changed_paths={item.path for item in change_request.changed_files},
+            limit=self.config.max_inline_comments,
+        )
+        published = 0
+        for finding in findings:
+            body = f"[{finding.severity}] {finding.body}".strip()[:65000]
+            try:
+                await self.client.create_comment(
+                    settings,
+                    change_request.iid,
+                    body,
+                    comment_type="INLINE_COMMENT",
+                    patch_set_id=change_request.patch_set_id,
+                    file_path=finding.path,
+                    line_number=finding.line,
+                    from_patch_set_id=change_request.base_patch_set_id,
+                    to_patch_set_id=change_request.patch_set_id,
+                )
+            except (YunxiaoApiError, httpx.HTTPError, ValueError):
+                logger.exception(
+                    "yunxiao reviewer could not publish inline finding repo={} iid={} path={} line={}",
+                    change_request.repo,
+                    change_request.iid,
+                    finding.path,
+                    finding.line,
+                )
+                continue
+            published += 1
+        return published
+
+
+def load_review_findings(
+    worktree: Path | None,
+    *,
+    changed_paths: set[str],
+    limit: int,
+) -> list[ReviewFinding]:
+    if worktree is None or limit <= 0:
+        return []
+    path = worktree / INLINE_FINDINGS_FILE
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logger.warning("yunxiao reviewer ignored unreadable findings file path={}", path)
+        return []
+    items = raw.get("findings") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    findings: list[ReviewFinding] = []
+    for item in items:
+        try:
+            finding = ReviewFinding.model_validate(item)
+        except ValueError:
+            logger.warning("yunxiao reviewer ignored invalid finding path={}", path)
+            continue
+        normalized = finding.path.strip()
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        normalized = normalized.lstrip("/")
+        normalized = normalized.removeprefix("b/")
+        if normalized not in changed_paths:
+            logger.info("yunxiao reviewer skipped finding outside the diff path={}", normalized)
+            continue
+        findings.append(finding.model_copy(update={"path": normalized}))
+        if len(findings) >= limit:
+            break
+    return findings
 
 
 plugin = YunxiaoReviewerPlugin()

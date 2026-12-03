@@ -49,6 +49,7 @@ def test_change_request_marks_wip_and_merges_latest_patch_sets() -> None:
     assert updated.head_sha == "new"
     assert updated.base_sha == "base"
     assert updated.patch_set_id == "p2"
+    assert updated.base_patch_set_id == "p0"
 
 
 def test_repo_settings_fill_repo_key_and_memory_domain(tmp_path: Path) -> None:

@@ -72,6 +72,7 @@ class YunxiaoRepoSettings(YunxiaoModel):
     local_path: Path
     git_remote: str | None = None
     base_branches: tuple[str, ...] = ()
+    pipeline_ids: tuple[int, ...] = ()
     instruction_docs: tuple[InstructionDocumentSettings, ...] = ()
     memory: MemoryAccess | None = None
 
@@ -84,6 +85,11 @@ class YunxiaoRepoSettings(YunxiaoModel):
     @classmethod
     def _base_branches(cls, value: Any) -> tuple[str, ...]:
         return as_str_tuple(value)
+
+    @field_validator("pipeline_ids", mode="before")
+    @classmethod
+    def _pipeline_ids(cls, value: Any) -> tuple[int, ...]:
+        return as_int_tuple(value)
 
     def memory_access(self, repo: str) -> MemoryAccess:
         if self.memory is not None:
@@ -154,6 +160,7 @@ class ChangeRequest(YunxiaoModel):
     head_sha: str = ""
     base_sha: str = ""
     patch_set_id: str = ""
+    base_patch_set_id: str = ""
     changed_files: tuple[ChangedFile, ...] = ()
 
     @property
@@ -207,6 +214,7 @@ class ChangeRequest(YunxiaoModel):
                 "head_sha": source.commit_id,
                 "base_sha": target.commit_id if target is not None else "",
                 "patch_set_id": source.patch_set_id,
+                "base_patch_set_id": target.patch_set_id if target is not None else "",
                 "changed_files": changed_files or self.changed_files,
             }
         )
@@ -247,6 +255,20 @@ def _is_wip(title: Any) -> bool:
     return isinstance(title, str) and title.lstrip().lower().startswith(("wip:", "draft:"))
 
 
+def as_int_tuple(value: Any) -> tuple[int, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, int):
+        return (value,)
+    if isinstance(value, str):
+        items = [item.strip() for item in value.split(",") if item.strip()]
+    elif isinstance(value, list | tuple):
+        items = [str(item) for item in value]
+    else:
+        raise ValueError("expected an integer, string, or list of integers")
+    return tuple(int(item) for item in items)
+
+
 def as_str_tuple(value: Any) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -272,3 +294,191 @@ def yunxiao_integration_from_config(raw: dict[str, Any] | None, *, cwd: Path | N
         else config.resolved_token
     )
     return config.model_copy(update={"token": token})
+
+
+class ChangeRequestComment(YunxiaoModel):
+    comment_id: str
+    parent_id: str = ""
+    content: str = ""
+    comment_type: str = "GLOBAL_COMMENT"
+    state: str = "OPENED"
+    resolved: bool = False
+    author: str = ""
+    created_at: str = ""
+    file_path: str = ""
+    line_number: int | None = None
+    from_patch_set_id: str = ""
+    to_patch_set_id: str = ""
+    outdated: bool = False
+    children: tuple[ChangeRequestComment, ...] = ()
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> ChangeRequestComment:
+        author = _dict(data.get("author"))
+        location = _dict(data.get("location"))
+        related = _dict(data.get("related_patchset"))
+        children = data.get("child_comments_list")
+        return cls(
+            comment_id=str(data.get("comment_biz_id") or data.get("id") or ""),
+            parent_id=str(data.get("parent_comment_biz_id") or ""),
+            content=str(data.get("content") or ""),
+            comment_type=str(data.get("comment_type") or "GLOBAL_COMMENT"),
+            state=str(data.get("state") or "OPENED"),
+            resolved=bool(data.get("resolved", False)),
+            author=str(author.get("name") or author.get("username") or ""),
+            created_at=str(data.get("comment_time") or ""),
+            file_path=str(data.get("filePath") or location.get("located_file_path") or ""),
+            line_number=_int_or_none(data.get("line_number") or location.get("located_line_number")),
+            from_patch_set_id=str(data.get("from_patchset_biz_id") or ""),
+            to_patch_set_id=str(data.get("to_patchset_biz_id") or related.get("patchSetBizId") or ""),
+            outdated=bool(data.get("out_dated", False)),
+            children=tuple(cls.from_api(item) for item in children or [] if isinstance(item, dict)),
+        )
+
+    def render(self, *, max_chars: int = 4000, depth: int = 0) -> str:
+        location = f" `{self.file_path}:{self.line_number}`" if self.file_path else ""
+        state = " [resolved]" if self.resolved else ""
+        state += " [outdated]" if self.outdated else ""
+        indent = "  " * depth
+        content = self.content.strip()
+        if len(content) > max_chars:
+            content = content[:max_chars] + "\n… (truncated)"
+        lines = [
+            f"{indent}- {self.author or 'unknown'} ({self.comment_type}){location}{state}:",
+            f"{indent}  {content}",
+        ]
+        for child in self.children:
+            lines.append(child.render(max_chars=max_chars, depth=depth + 1))
+        return "\n".join(lines)
+
+
+class FlowPipeline(YunxiaoModel):
+    pipeline_id: int
+    name: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> FlowPipeline:
+        return cls(pipeline_id=int(data.get("pipelineId") or 0), name=str(data.get("pipelineName") or ""))
+
+
+class FlowJob(YunxiaoModel):
+    job_id: int
+    name: str
+    status: str
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> FlowJob:
+        return cls(
+            job_id=int(data.get("id") or 0),
+            name=str(data.get("name") or ""),
+            status=str(data.get("status") or ""),
+        )
+
+
+class FlowRunRef(YunxiaoModel):
+    run_id: int
+    status: str
+    start_time: int | None = None
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> FlowRunRef:
+        return cls(
+            run_id=int(data.get("pipelineRunId") or 0),
+            status=str(data.get("status") or ""),
+            start_time=_int_or_none(data.get("startTime")),
+        )
+
+
+class FlowRun(YunxiaoModel):
+    pipeline_id: int
+    run_id: int
+    status: str
+    start_time: int | None = None
+    jobs: tuple[FlowJob, ...] = ()
+    mr_iids: tuple[int, ...] = ()
+    commit_ids: tuple[str, ...] = ()
+    branches: tuple[str, ...] = ()
+
+    @classmethod
+    def from_api(cls, pipeline_id: int, data: dict[str, Any]) -> FlowRun:
+        stages = _list(data.get("stages"))
+        jobs: list[FlowJob] = []
+        for stage in stages:
+            stage_info = _dict(_dict(stage).get("stageInfo"))
+            for job in stage_info.get("jobs") or []:
+                if isinstance(job, dict):
+                    jobs.append(FlowJob.from_api(job))
+        sources = _list(data.get("sources"))
+        mr_iids: set[int] = set()
+        commit_ids: set[str] = set()
+        branches: set[str] = set()
+        for source in sources:
+            source_data = _dict(_dict(source).get("data"))
+            if mr_iid := _int_or_none(source_data.get("codeupMrLocalId")):
+                mr_iids.add(mr_iid)
+            if commit_id := source_data.get("commitId"):
+                commit_ids.add(str(commit_id))
+            commit = source_data.get("commit")
+            if isinstance(commit, str):
+                try:
+                    parsed = json.loads(commit)
+                except json.JSONDecodeError:
+                    parsed = None
+                if isinstance(parsed, list):
+                    commit_ids.update(
+                        str(item["commitId"]) for item in parsed if isinstance(item, dict) and item.get("commitId")
+                    )
+            if branch := source_data.get("branch"):
+                branches.add(str(branch))
+        return cls(
+            pipeline_id=int(data.get("pipelineId") or pipeline_id),
+            run_id=int(data.get("pipelineRunId") or 0),
+            status=str(data.get("status") or ""),
+            start_time=_int_or_none(data.get("createTime")),
+            jobs=tuple(jobs),
+            mr_iids=tuple(sorted(mr_iids)),
+            commit_ids=tuple(sorted(commit_ids)),
+            branches=tuple(sorted(branches)),
+        )
+
+    @property
+    def failing_jobs(self) -> tuple[FlowJob, ...]:
+        return tuple(job for job in self.jobs if job.status.upper() in {"FAIL", "FAILED"})
+
+
+class FlowJobLog(YunxiaoModel):
+    job_id: int
+    name: str
+    content: str = ""
+
+
+class FlowCISnapshot(YunxiaoModel):
+    pipeline_id: int
+    run_id: int
+    status: str
+    failing_jobs: tuple[FlowJob, ...] = ()
+    logs: tuple[FlowJobLog, ...] = ()
+
+    def render(self, *, max_chars: int = 4000) -> str:
+        lines = [f"Flow pipeline {self.pipeline_id}, run {self.run_id}: {self.status or 'unknown'}"]
+        if self.failing_jobs:
+            lines.append("Failing jobs: " + ", ".join(f"{job.name} ({job.job_id})" for job in self.failing_jobs))
+        for log in self.logs:
+            content = log.content.strip()
+            if not content:
+                continue
+            if len(content) > max_chars:
+                content = "…" + content[-max_chars:]
+            lines.append(f"Log {log.name} ({log.job_id}):\n{content}")
+        return "\n".join(lines)
+
+
+def _list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
