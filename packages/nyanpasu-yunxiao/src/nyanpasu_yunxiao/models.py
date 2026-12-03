@@ -304,12 +304,15 @@ def yunxiao_integration_from_config(raw: dict[str, Any] | None, *, cwd: Path | N
 
 class ChangeRequestComment(YunxiaoModel):
     comment_id: str
+    note_id: str = ""
     parent_id: str = ""
     content: str = ""
     comment_type: str = "GLOBAL_COMMENT"
     state: str = "OPENED"
     resolved: bool = False
     author: str = ""
+    author_id: str = ""
+    author_username: str = ""
     created_at: str = ""
     file_path: str = ""
     line_number: int | None = None
@@ -326,12 +329,15 @@ class ChangeRequestComment(YunxiaoModel):
         children = data.get("child_comments_list")
         return cls(
             comment_id=str(data.get("comment_biz_id") or data.get("id") or ""),
+            note_id=str(data.get("id") or ""),
             parent_id=str(data.get("parent_comment_biz_id") or ""),
             content=str(data.get("content") or ""),
             comment_type=str(data.get("comment_type") or "GLOBAL_COMMENT"),
             state=str(data.get("state") or "OPENED"),
             resolved=bool(data.get("resolved", False)),
             author=str(author.get("name") or author.get("username") or ""),
+            author_id=str(author.get("userId") or author.get("id") or ""),
+            author_username=str(author.get("username") or ""),
             created_at=str(data.get("comment_time") or ""),
             file_path=str(data.get("filePath") or location.get("located_file_path") or ""),
             line_number=_int_or_none(data.get("line_number") or location.get("located_line_number")),

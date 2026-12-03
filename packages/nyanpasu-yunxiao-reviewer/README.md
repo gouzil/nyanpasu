@@ -20,10 +20,13 @@ backend = "codex"
 
 [plugins.settings.yunxiao_reviewer]
 agent_name = "Nyanpasu"
+agent_login = "your-codeup-login-or-display-name"
+agent_user_id = "your-codeup-user-id"
 review_language = "Chinese"
 poll_enabled = true
 poll_interval_seconds = 600
 poll_review_existing = false
+poll_comments = true
 dry_run = false
 post_reviews = true
 inline_comments = true
@@ -66,6 +69,12 @@ yunxiao auth login
 ```
 
 For LLM-oriented MR context and review publication, install [`yx-llm`](https://github.com/gouzil/yunxiao-llm) and set `yx_llm_bin`. When available, `yx-llm mr view` supplies the review context and `yx-llm mr comment` / `mr review-comment` / `mr review` publish the result. If `yx-llm` is missing or fails, the plugin falls back to `yunxiao api` for context and comments. Set `submit_review_opinion = true` to submit `PASS` (no findings) or `NOT_PASS` (findings) through `yx-llm mr review`.
+
+## Mentions and review commands
+
+When `agent_login` and/or `agent_user_id` are configured, a new or edited MR comment that mentions the agent or contains a standalone `/review` triggers a review. The service reads Codeup `Note Hook` deliveries and also polls comments when `poll_comments = true`. Comments authored by the configured agent are ignored.
+
+The final message is posted as a reply in the triggering thread when the task came from a comment; otherwise it is a global comment. Inline findings are published separately. Use `yunxiao auth status --json` to find the service account's user ID.
 
 ## Comments, inline findings, and Flow CI
 

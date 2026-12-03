@@ -45,7 +45,7 @@ Write verified inline findings to `$inline_file` in the worktree as UTF-8 JSON:
 
 ## Output
 
-Your final message is the global comment and must stand alone:
+Your final message is the public response: a reply in the triggering thread for comment triggers, otherwise the global comment. It must stand alone:
 
 - Start with a one-sentence summary and a review decision: approve, comment, or request changes.
 - Summarize the highest-severity findings and any residual risks. Do not repeat the full inline text.

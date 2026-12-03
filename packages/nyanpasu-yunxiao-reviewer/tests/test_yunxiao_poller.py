@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from nyanpasu_yunxiao.models import ChangeRequest, FlowCISnapshot, FlowJob, PatchSet
+from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, FlowCISnapshot, FlowJob, PatchSet
 from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.poller import YunxiaoPoller
 from nyanpasu_yunxiao_reviewer.store import YunxiaoReviewerStore
@@ -50,6 +50,7 @@ class FakeClient:
     def __init__(self, change_request: ChangeRequest, *, ci_status: str = "") -> None:
         self.change_request = change_request
         self.ci_status = ci_status
+        self.comments: list[ChangeRequestComment] = []
 
     async def list_open_change_requests(self, repo: Any) -> list[ChangeRequest]:
         return [self.change_request]
@@ -61,6 +62,9 @@ class FakeClient:
         return (
             PatchSet(commit_id=self.change_request.head_sha, patch_set_id="ps", version_no=1, item_type="MERGE_SOURCE"),
         )
+
+    async def list_comments(self, repo: Any, iid: int, **kwargs: Any) -> tuple[ChangeRequestComment, ...]:
+        return tuple(self.comments)
 
     async def flow_ci_snapshot(self, repo: Any, mr: ChangeRequest, **kwargs: Any) -> FlowCISnapshot | None:
         if not self.ci_status:
@@ -134,3 +138,45 @@ async def test_poller_submits_ci_change_without_new_head(tmp_path: Path) -> None
     assert len(submitted) == 1
     assert submitted[0][1] == "ci_changed"
     assert submitted[0][2] is not None
+
+
+@pytest.mark.anyio
+async def test_poller_baselines_then_submits_comment_mentions(tmp_path: Path) -> None:
+    client = FakeClient(make_mr("head-1"))
+    client.comments = [ChangeRequestComment(comment_id="c1", content="hello", author="alice")]
+    store = YunxiaoReviewerStore(tmp_path / "state.db")
+    submitted: list[tuple[ChangeRequestComment, str]] = []
+
+    async def submit(change_request: ChangeRequest, source: str, delivery_id: str | None = None) -> dict[str, Any]:
+        return {"accepted": True}
+
+    async def submit_comment(
+        change_request: ChangeRequest, comment: ChangeRequestComment, source: str, trigger: str
+    ) -> dict[str, Any]:
+        submitted.append((comment, trigger))
+        return {"accepted": True}
+
+    config = make_config(tmp_path)
+    config = config.model_copy(update={"agent_user_id": "bot-id", "poll_comments": True})
+    poller = YunxiaoPoller(
+        config,
+        cast("CodeupClient", client),
+        store,
+        submit,
+        submit_comment=submit_comment,
+    )
+
+    await poller.run_cycle()
+    assert submitted == []
+
+    client.comments.append(
+        ChangeRequestComment(
+            comment_id="c2",
+            content='<span data-type="mention" data-login="bot-id">@nyanpasu</span> 看一下',
+            author="alice",
+            author_id="user-1",
+        )
+    )
+    await poller.run_cycle()
+
+    assert [(item[0].comment_id, item[1]) for item in submitted] == [("c2", "mention")]

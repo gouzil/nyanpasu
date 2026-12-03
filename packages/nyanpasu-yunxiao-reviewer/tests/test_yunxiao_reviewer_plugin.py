@@ -64,8 +64,8 @@ class FakeYxLlm:
     def view(self, repo: Any, iid: int) -> str:
         return "yx-llm context"
 
-    def comment(self, repo: Any, iid: int, body: str) -> str:
-        self.calls.append(("comment", iid, body))
+    def comment(self, repo: Any, iid: int, body: str, *, reply_to: str | None = None) -> str:
+        self.calls.append(("comment", iid, body, reply_to))
         return "ok"
 
     def review_comment(self, repo: Any, iid: int, **kwargs: Any) -> str:
@@ -86,7 +86,14 @@ class FakeCodeupClient:
         return self.change_request
 
     async def list_comments(self, repo: Any, iid: int) -> tuple[ChangeRequestComment, ...]:
-        return (ChangeRequestComment(comment_id="c1", content="existing finding", author="alice"),)
+        return (
+            ChangeRequestComment(
+                comment_id="c1",
+                note_id="99",
+                content="existing finding",
+                author="alice",
+            ),
+        )
 
     async def flow_ci_snapshot(self, repo: Any, mr: Any, **kwargs: Any) -> FlowCISnapshot | None:
         return FlowCISnapshot(
@@ -126,7 +133,12 @@ def make_change_request(**overrides: Any) -> ChangeRequest:
 
 
 async def setup_plugin(
-    tmp_path: Path, *, webhook_secret: str | None = None, submit_review_opinion: bool = False
+    tmp_path: Path,
+    *,
+    webhook_secret: str | None = None,
+    submit_review_opinion: bool = False,
+    agent_login: str | None = None,
+    agent_user_id: str | None = None,
 ) -> tuple[YunxiaoReviewerPlugin, FakeRuntime]:
     runtime = FakeRuntime(tmp_path / "state.db", tmp_path)
     plugin = YunxiaoReviewerPlugin()
@@ -142,6 +154,8 @@ async def setup_plugin(
         poll_enabled=False,
         yx_llm_bin=None,
         submit_review_opinion=submit_review_opinion,
+        agent_login=agent_login,
+        agent_user_id=agent_user_id,
     )
     await plugin.setup(cast("PluginRuntime", runtime), config)
     return plugin, runtime
@@ -291,7 +305,7 @@ async def test_post_process_uses_yx_llm_for_publication(tmp_path: Path) -> None:
 
     await plugin.post_process(task, result)
 
-    assert yx.calls[0] == ("comment", 7, "Summary.")
+    assert yx.calls[0] == ("comment", 7, "Summary.", None)
     assert yx.calls[1][0] == "review_comment"
     assert yx.calls[1][2]["path"] == "src/app.py"
     assert yx.calls[2][0] == "review"
@@ -316,5 +330,74 @@ async def test_post_process_publishes_once(tmp_path: Path) -> None:
     await plugin.post_process(task, result)
     await plugin.post_process(task, result)
 
-    assert fake.comments == [(7, "## Review\n\nLooks good.", {"patch_set_id": "head-ps"})]
+    assert fake.comments == [(7, "## Review\n\nLooks good.", {"patch_set_id": "head-ps", "parent_comment_id": None})]
     assert plugin.store is not None and plugin.store.was_published(task.task_id)
+
+
+@pytest.mark.anyio
+async def test_post_process_replies_to_trigger_comment(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path)
+    fake_client = FakeCodeupClient(make_change_request())
+    plugin.client = cast("CodeupClient", fake_client)
+    yx = FakeYxLlm()
+    plugin.yx_llm = cast("YxLlm", yx)
+    task = plugin._task_for(
+        make_change_request(),
+        "Note Hook",
+        "delivery-1",
+        trigger_kind="mention",
+        trigger_summary="Comment mentioned @nyanpasu.",
+        comment_id="c1",
+        comment_body="@nyanpasu please review",
+    )
+    result = TaskRunResult(
+        task_id=task.task_id,
+        status=TaskStatus.COMPLETED,
+        backend="codex",
+        thread_id=None,
+        turn_id=None,
+        final_message="Summary.",
+    )
+
+    await plugin.post_process(task, result)
+
+    assert yx.calls[0] == ("comment", 7, "Summary.", "c1")
+
+
+@pytest.mark.anyio
+async def test_note_webhook_submits_comment_triggered_review(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path, agent_login="nyanpasu", agent_user_id="bot-id")
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    app = FastAPI()
+    app.include_router(runtime.router, prefix=runtime.prefix)
+    transport = httpx.ASGITransport(app=app)
+    payload = {
+        "object_kind": "note",
+        "user": {"id": "user-1", "name": "alice", "username": "alice"},
+        "project_id": 42,
+        "object_attributes": {
+            "id": 99,
+            "note": '<span data-type="mention" data-login="bot-id">@nyanpasu</span> 看一下',
+            "noteable_type": "MergeRequest",
+        },
+        "merge_request": {
+            "iid": 7,
+            "title": "feat: add yunxiao support",
+            "state": "opened",
+            "source_branch": "feat/yunxiao",
+            "target_branch": "main",
+            "source_project_id": 42,
+            "target_project_id": 42,
+        },
+    }
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/plugins/yunxiao-reviewer/webhook", json=payload, headers={"Codeup-Event": "Note Hook"}
+        )
+
+    assert response.status_code == 202
+    assert response.json()["accepted"] is True
+    task = runtime.tasks[0]
+    assert task.metadata["comment_id"] == "c1"
+    assert task.metadata["trigger"] == "mention"
+    assert task.metadata["comment_body"] == "existing finding"

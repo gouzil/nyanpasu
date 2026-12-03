@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from contextlib import closing
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -34,6 +34,14 @@ class YunxiaoReviewerStore:
                     head_sha TEXT NOT NULL,
                     comment_id TEXT NOT NULL,
                     posted_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS yunxiao_reviewer_comments (
+                    repo TEXT NOT NULL,
+                    iid INTEGER NOT NULL,
+                    comment_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    observed_at REAL NOT NULL,
+                    PRIMARY KEY (repo, iid, comment_id)
                 );
                 """
             )
@@ -91,6 +99,36 @@ class YunxiaoReviewerStore:
                 VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (task_id, repo, iid, head_sha, comment_id, time.time()),
+            )
+
+    def new_comments(self, *, repo: str, iid: int, comments: tuple[Any, ...]) -> list[Any]:
+        """Return unseen comments; the first observation baselines existing comments."""
+        with closing(self._connect()) as db, db:
+            rows = db.execute(
+                "SELECT comment_id FROM yunxiao_reviewer_comments WHERE repo = ? AND iid = ?", (repo, iid)
+            ).fetchall()
+            known = {row[0] for row in rows}
+            if not known:
+                db.executemany(
+                    "INSERT OR IGNORE INTO yunxiao_reviewer_comments "
+                    "(repo, iid, comment_id, created_at, observed_at) VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (repo, iid, comment.comment_id, comment.created_at, time.time())
+                        for comment in comments
+                        if comment.comment_id
+                    ],
+                )
+                return []
+            return [comment for comment in comments if comment.comment_id and comment.comment_id not in known]
+
+    def record_comment(self, *, repo: str, iid: int, comment: Any) -> None:
+        if not comment.comment_id:
+            return
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "INSERT OR IGNORE INTO yunxiao_reviewer_comments "
+                "(repo, iid, comment_id, created_at, observed_at) VALUES (?, ?, ?, ?, ?)",
+                (repo, iid, comment.comment_id, comment.created_at, time.time()),
             )
 
     def _connect(self) -> sqlite3.Connection:

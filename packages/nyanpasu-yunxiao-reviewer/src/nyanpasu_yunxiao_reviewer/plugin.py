@@ -15,6 +15,7 @@ from nyanpasu_yunxiao.errors import YunxiaoApiError, YunxiaoCliError
 from nyanpasu_yunxiao.instructions import instruction_documents_for_repo
 from nyanpasu_yunxiao.models import (
     ChangeRequest,
+    ChangeRequestComment,
     YunxiaoIntegrationConfig,
     YunxiaoRepoSettings,
     yunxiao_integration_from_config,
@@ -91,7 +92,13 @@ class YunxiaoReviewerPlugin:
         runtime.add_task_preparer(self.id, self.prepare_task)
         runtime.add_post_process_hook(self.id, self.post_process)
         if config.poll_enabled:
-            poller = YunxiaoPoller(config, self.client, self.store, self.submit_change_request)
+            poller = YunxiaoPoller(
+                config,
+                self.client,
+                self.store,
+                self.submit_change_request,
+                submit_comment=self.submit_comment,
+            )
             self.poller_task = asyncio.create_task(poller.run_forever())
             logger.info(
                 "yunxiao reviewer poller started repos={} interval_sec={}",
@@ -140,6 +147,8 @@ class YunxiaoReviewerPlugin:
                 delivery_id,
                 payload,
                 repos_by_id=repos_by_id(self.config.repos),
+                agent_login=self.config.agent_login,
+                agent_user_id=self.config.agent_user_id,
             )
             if event.action is not ReviewAction.REVIEW:
                 logger.info("yunxiao review admission declined delivery_id={} reason={}", delivery_id, event.reason)
@@ -162,11 +171,69 @@ class YunxiaoReviewerPlugin:
         except (YunxiaoApiError, YunxiaoCliError) as exc:
             logger.warning("yunxiao webhook could not refresh {}: {}", change_request.key, exc)
             raise HTTPException(status_code=503, detail="could not refresh the merge request") from exc
+        if event.source == "Note Hook" and event.comment_id:
+            try:
+                comments = await self.client.list_comments(settings, live.iid)
+                match = next(
+                    (
+                        item
+                        for item in comments
+                        if item.note_id == event.comment_id or item.comment_id == event.comment_id
+                    ),
+                    None,
+                )
+                if match is not None:
+                    event = event.model_copy(
+                        update={
+                            "comment_id": match.comment_id,
+                            "comment_body": match.content or event.comment_body,
+                        }
+                    )
+            except Exception:
+                logger.exception("yunxiao reviewer could not resolve the note comment id")
         reason = self._ineligible(live, settings)
         if reason is not None:
             logger.info("yunxiao review admission declined {} reason={}", live.key, reason)
             return {"accepted": False, "delivery_id": event.delivery_id, "reason": reason}
-        return await self.submit_change_request(live, event.source, delivery_id=event.delivery_id)
+        return await self.submit_event(live, event)
+
+    async def submit_event(self, change_request: ChangeRequest, event: ReviewEvent) -> dict[str, Any]:
+        assert self.runtime is not None
+        task = self._task_for(
+            change_request,
+            event.source,
+            event.delivery_id,
+            trigger_kind=event.trigger,
+            trigger_summary=event.trigger_summary,
+            comment_id=event.comment_id,
+            comment_body=event.comment_body,
+        )
+        return await self.runtime.submit(task)
+
+    async def submit_comment(
+        self,
+        change_request: ChangeRequest,
+        comment: ChangeRequestComment,
+        source: str,
+        trigger: str,
+    ) -> dict[str, Any]:
+        assert self.runtime is not None
+        assert self.config is not None
+        summary = (
+            "Comment requested review with `/review`."
+            if trigger == "review_command"
+            else f"Comment mentioned `@{self.config.agent_login or self.config.agent_user_id or 'agent'}`."
+        )
+        task = self._task_for(
+            change_request,
+            source,
+            None,
+            trigger_kind=trigger,
+            trigger_summary=summary,
+            comment_id=comment.comment_id,
+            comment_body=comment.content,
+        )
+        return await self.runtime.submit(task)
 
     async def submit_change_request(
         self, change_request: ChangeRequest, source: str, delivery_id: str | None = None
@@ -175,12 +242,24 @@ class YunxiaoReviewerPlugin:
         task = self._task_for(change_request, source, delivery_id)
         return await self.runtime.submit(task)
 
-    def _task_for(self, change_request: ChangeRequest, source: str, delivery_id: str | None) -> AgentTask:
+    def _task_for(
+        self,
+        change_request: ChangeRequest,
+        source: str,
+        delivery_id: str | None,
+        *,
+        trigger_kind: str = "",
+        trigger_summary: str = "",
+        comment_id: str = "",
+        comment_body: str = "",
+    ) -> AgentTask:
         assert self.config is not None
         settings = self.config.repos[change_request.repo]
         head = change_request.head_sha or delivery_id or "unknown"
         dedupe_key = f"yunxiao:{change_request.repo}#{change_request.iid}@{head}"
-        if source == "ci_changed" and delivery_id:
+        if comment_id:
+            dedupe_key = f"{dedupe_key}:comment:{comment_id}"
+        elif source == "ci_changed" and delivery_id:
             dedupe_key = f"{dedupe_key}:ci:{delivery_id}"
         context_key = f"yunxiao:{change_request.repo}#{change_request.iid}"
         return AgentTask(
@@ -195,7 +274,10 @@ class YunxiaoReviewerPlugin:
             metadata={
                 "plugin_id": self.id,
                 "change_request": change_request.model_dump(mode="json"),
-                "trigger": source,
+                "trigger": trigger_kind or source,
+                "trigger_summary": trigger_summary,
+                "comment_id": comment_id,
+                "comment_body": comment_body,
             },
         )
 
@@ -245,6 +327,8 @@ class YunxiaoReviewerPlugin:
             except Exception:
                 logger.exception("yunxiao reviewer could not read Flow CI for {}", live.key)
         trigger = str(task.metadata.get("trigger") or "")
+        trigger_summary = str(task.metadata.get("trigger_summary") or "")
+        comment_body = str(task.metadata.get("comment_body") or "")
         return task.model_copy(
             update={
                 "workspace": change_request_workspace_ref(live, settings),
@@ -256,6 +340,8 @@ class YunxiaoReviewerPlugin:
                     ci=ci,
                     external_context=external_context,
                     trigger=trigger,
+                    trigger_summary=trigger_summary,
+                    comment_body=comment_body,
                 ),
                 "developer_instructions": build_review_instructions(self.config, live),
                 "instruction_docs": instruction_documents_for_repo(
@@ -296,21 +382,32 @@ class YunxiaoReviewerPlugin:
             logger.warning("yunxiao reviewer cannot publish unconfigured repo={}", change_request.repo)
             return
         content = result.final_message.strip()[:65000]
+        reply_to = str(task.metadata.get("comment_id") or "") or None
         comment_id = ""
         if content:
             if self.yx_llm is not None:
                 try:
-                    await asyncio.to_thread(self.yx_llm.comment, settings, change_request.iid, content)
+                    await asyncio.to_thread(
+                        self.yx_llm.comment,
+                        settings,
+                        change_request.iid,
+                        content,
+                        reply_to=reply_to,
+                    )
                 except (YunxiaoCliError, OSError):
                     logger.exception("yunxiao reviewer could not publish global review through yx-llm")
-                    response = await self._publish_global_api(change_request, settings, content, task.task_id)
+                    response = await self._publish_global_api(
+                        change_request, settings, content, task.task_id, reply_to=reply_to
+                    )
                     if response is None:
                         return
                     comment_id = response
                 else:
                     comment_id = "yx-llm"
             else:
-                response = await self._publish_global_api(change_request, settings, content, task.task_id)
+                response = await self._publish_global_api(
+                    change_request, settings, content, task.task_id, reply_to=reply_to
+                )
                 if response is None:
                     return
                 comment_id = response
@@ -383,6 +480,8 @@ class YunxiaoReviewerPlugin:
         settings: YunxiaoRepoSettings,
         content: str,
         task_id: str,
+        *,
+        reply_to: str | None = None,
     ) -> str | None:
         assert self.client is not None
         try:
@@ -391,6 +490,7 @@ class YunxiaoReviewerPlugin:
                 change_request.iid,
                 content,
                 patch_set_id=change_request.patch_set_id,
+                parent_comment_id=reply_to,
             )
         except (YunxiaoApiError, YunxiaoCliError):
             logger.exception(
@@ -399,7 +499,18 @@ class YunxiaoReviewerPlugin:
                 change_request.iid,
                 task_id,
             )
-            return None
+            if reply_to is None:
+                return None
+            try:
+                response = await self.client.create_comment(
+                    settings,
+                    change_request.iid,
+                    content,
+                    patch_set_id=change_request.patch_set_id,
+                )
+            except (YunxiaoApiError, YunxiaoCliError):
+                logger.exception("yunxiao reviewer could not publish the global fallback either")
+                return None
         return str(
             response.get("comment_biz_id")
             or response.get("id")

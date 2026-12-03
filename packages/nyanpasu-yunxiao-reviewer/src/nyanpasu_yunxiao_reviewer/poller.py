@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from nyanpasu_yunxiao.models import ChangeRequest, YunxiaoRepoSettings
+from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, YunxiaoRepoSettings
+from nyanpasu_yunxiao_reviewer.events import comment_is_from_agent, comment_trigger
 
 if TYPE_CHECKING:
     from nyanpasu_yunxiao.client import CodeupClient
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     from nyanpasu_yunxiao_reviewer.store import YunxiaoReviewerStore
 
 Submit = Callable[[ChangeRequest, str, str | None], Awaitable[dict]]
+SubmitComment = Callable[[ChangeRequest, ChangeRequestComment, str, str], Awaitable[dict]]
 
 
 class YunxiaoPoller:
@@ -27,12 +29,14 @@ class YunxiaoPoller:
         store: YunxiaoReviewerStore,
         submit: Submit,
         *,
+        submit_comment: SubmitComment | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.config = config
         self.client = client
         self.store = store
         self.submit = submit
+        self.submit_comment = submit_comment
         self.sleep = sleep
 
     async def run_forever(self) -> None:
@@ -76,6 +80,11 @@ class YunxiaoPoller:
         if not merge_request.head_sha:
             logger.warning("yunxiao poller found no head for repo={} iid={}", repo.repo, listed.iid)
             return
+        if self.config.poll_comments and self.submit_comment is not None:
+            try:
+                await self._poll_comments(repo, merge_request)
+            except Exception:
+                logger.exception("yunxiao poller could not poll comments repo={} iid={}", repo.repo, merge_request.iid)
         ci_status: str | None = None
         if repo.pipeline_ids:
             try:
@@ -122,3 +131,33 @@ class YunxiaoPoller:
             merge_request.head_sha[:12],
             trigger,
         )
+
+    async def _poll_comments(self, repo: YunxiaoRepoSettings, merge_request: ChangeRequest) -> None:
+        comments = await self.client.list_comments(repo, merge_request.iid, resolved=False)
+        for comment in self.store.new_comments(repo=repo.repo, iid=merge_request.iid, comments=comments):
+            if comment_is_from_agent(
+                author_id=comment.author_id,
+                author_login=comment.author_username or comment.author,
+                agent_user_id=self.config.agent_user_id,
+                agent_login=self.config.agent_login,
+            ):
+                self.store.record_comment(repo=repo.repo, iid=merge_request.iid, comment=comment)
+                continue
+            trigger = comment_trigger(
+                comment.content,
+                agent_login=self.config.agent_login,
+                agent_user_id=self.config.agent_user_id,
+            )
+            if trigger is None:
+                self.store.record_comment(repo=repo.repo, iid=merge_request.iid, comment=comment)
+                continue
+            assert self.submit_comment is not None
+            await self.submit_comment(merge_request, comment, "poll_comment", trigger[0])
+            self.store.record_comment(repo=repo.repo, iid=merge_request.iid, comment=comment)
+            logger.info(
+                "yunxiao poller submitted comment-triggered review repo={} iid={} comment={} trigger={}",
+                repo.repo,
+                merge_request.iid,
+                comment.comment_id,
+                trigger[0],
+            )

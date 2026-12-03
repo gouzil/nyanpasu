@@ -42,6 +42,8 @@ def build_review_prompt(
     ci: FlowCISnapshot | None = None,
     external_context: str = "",
     trigger: str = "",
+    trigger_summary: str = "",
+    comment_body: str = "",
 ) -> str:
     lines = [
         f"Review {mr.repo} merge request !{mr.iid}: {mr.title}",

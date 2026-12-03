@@ -222,10 +222,13 @@ backend = "codex"
 
 [plugins.settings.yunxiao_reviewer]
 agent_name = "Nyanpasu"
+# agent_login = "your-codeup-login-or-display-name"
+# agent_user_id = "your-codeup-user-id"
 review_language = "Chinese"
 poll_enabled = true
 poll_interval_seconds = 600
 poll_review_existing = false
+poll_comments = true
 dry_run = false
 post_reviews = true
 inline_comments = true

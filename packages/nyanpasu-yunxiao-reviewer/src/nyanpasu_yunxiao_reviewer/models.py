@@ -17,12 +17,15 @@ class YunxiaoReviewerConfig(YunxiaoReviewerModel):
 
     repos: dict[str, YunxiaoRepoSettings] = Field(default_factory=dict)
     agent_name: str = "Nyanpasu"
+    agent_login: str | None = None
+    agent_user_id: str | None = None
     review_language: str = "Chinese"
     webhook_secret: str | None = Field(default=None, repr=False)
     instruction_docs: tuple[InstructionDocumentSettings, ...] = ()
     poll_enabled: bool = True
     poll_interval_seconds: int = Field(default=600, gt=0)
     poll_review_existing: bool = False
+    poll_comments: bool = True
     dry_run: bool = False
     post_reviews: bool = True
     inline_comments: bool = True
