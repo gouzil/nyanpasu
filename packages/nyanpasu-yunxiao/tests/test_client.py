@@ -137,3 +137,44 @@ async def test_api_error_exposes_status_and_code(tmp_path: Path) -> None:
 
     assert excinfo.value.status == 404
     assert excinfo.value.code == "NotFound"
+
+
+@pytest.mark.anyio
+async def test_create_change_request_uses_codeup_body(tmp_path: Path) -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={"localId": 123, "iid": "123", "webUrl": "https://codeup.aliyun.com/org/proj/repo/change/123"},
+        )
+
+    client = make_client(handler)
+    repo = YunxiaoRepoSettings(repo="org/proj/repo", repo_id=42, local_path=tmp_path)
+    try:
+        mr = await client.create_change_request(
+            repo,
+            source_branch="feat/yunxiao",
+            target_branch="main",
+            title="feat: add support",
+            description="body",
+            draft=True,
+        )
+    finally:
+        await client.aclose()
+
+    assert captured["path"] == "/oapi/v1/codeup/organizations/org-1/repositories/42/changeRequests"
+    assert captured["body"] == {
+        "description": "body",
+        "draft": True,
+        "sourceBranch": "feat/yunxiao",
+        "sourceProjectId": 42,
+        "targetBranch": "main",
+        "targetProjectId": 42,
+        "title": "feat: add support",
+        "triggerAIReviewRun": False,
+    }
+    assert mr.iid == 123
+    assert mr.web_url.endswith("/change/123")

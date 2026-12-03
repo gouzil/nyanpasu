@@ -1,0 +1,23 @@
+[project]
+name = "nyanpasu-yunxiao-mr-maker"
+version = "0.1.0"
+description = "Yunxiao Codeup merge request creation plugin for Nyanpasu."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.125.0",
+  "httpx>=0.28.1",
+  "loguru>=0.7.3",
+  "nyanpasu",
+  "nyanpasu-yunxiao",
+  "pydantic>=2.12.0",
+]
+authors = [{ name = "Nyakku Shigure", email = "sigure.qaq@gmail.com" }]
+license = "MIT"
+
+[project.entry-points."nyanpasu.plugins"]
+yunxiao_mr_maker = "nyanpasu_yunxiao_mr_maker:plugin"
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"

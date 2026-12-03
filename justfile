@@ -13,7 +13,7 @@ fmt:
   pnpm exec prettier --write '**/*.md'
 
 lint:
-  uv run ty check --error-on-warning src/nyanpasu packages/nyanpasu-github-reviewer/src tests packages/nyanpasu-github-reviewer/tests packages/nyanpasu-yunxiao/src packages/nyanpasu-yunxiao/tests packages/nyanpasu-yunxiao-reviewer/src packages/nyanpasu-yunxiao-reviewer/tests
+  uv run ty check --error-on-warning src/nyanpasu packages/nyanpasu-github-reviewer/src tests packages/nyanpasu-github-reviewer/tests packages/nyanpasu-yunxiao/src packages/nyanpasu-yunxiao/tests packages/nyanpasu-yunxiao-mr-maker/src packages/nyanpasu-yunxiao-mr-maker/tests packages/nyanpasu-yunxiao-reviewer/src packages/nyanpasu-yunxiao-reviewer/tests
   uv run ruff check .
 
 fmt-docs:

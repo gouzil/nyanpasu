@@ -104,6 +104,29 @@ class CodeupClient:
                 change_request = change_request.model_copy(update={"changed_files": files})
         return change_request
 
+    async def create_change_request(
+        self,
+        repo: YunxiaoRepoSettings,
+        *,
+        source_branch: str,
+        target_branch: str,
+        title: str,
+        description: str = "",
+        draft: bool = False,
+    ) -> ChangeRequest:
+        body = {
+            "description": description,
+            "draft": draft,
+            "sourceBranch": source_branch,
+            "sourceProjectId": repo.repo_id,
+            "targetBranch": target_branch,
+            "targetProjectId": repo.repo_id,
+            "title": title,
+            "triggerAIReviewRun": False,
+        }
+        data = await self._request("POST", self._repo_path(repo, "changeRequests"), json=body)
+        return ChangeRequest.from_api(_repo_key(repo), _object(data))
+
     async def create_comment(
         self,
         repo: YunxiaoRepoSettings,

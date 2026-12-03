@@ -8,11 +8,26 @@ if TYPE_CHECKING:
     from nyanpasu_yunxiao.models import ChangeRequest, YunxiaoRepoSettings
 
 
-def change_request_workspace_ref(mr: ChangeRequest, settings: YunxiaoRepoSettings) -> WorkspaceRef:
+def branch_workspace_ref(
+    *,
+    repo: str,
+    settings: YunxiaoRepoSettings,
+    branch: str,
+    revision: str | None = None,
+) -> WorkspaceRef:
     return WorkspaceRef(
-        key=settings.repo or mr.repo,
+        key=repo,
         local_path=settings.local_path,
         remote=settings.git_remote,
-        ref=f"refs/heads/{mr.source_branch}" if mr.source_branch else None,
+        ref=f"refs/heads/{branch}",
+        revision=revision,
+    )
+
+
+def change_request_workspace_ref(mr: ChangeRequest, settings: YunxiaoRepoSettings) -> WorkspaceRef:
+    return branch_workspace_ref(
+        repo=settings.repo or mr.repo,
+        settings=settings,
+        branch=mr.source_branch,
         revision=mr.head_sha or None,
     )

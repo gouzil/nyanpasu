@@ -13,6 +13,7 @@ members = [
     "nyanpasu-github-pr-maker",
     "nyanpasu-github-reviewer",
     "nyanpasu-yunxiao",
+    "nyanpasu-yunxiao-mr-maker",
     "nyanpasu-yunxiao-reviewer",
 ]
 
@@ -500,6 +501,7 @@ dev = [
     { name = "nyanpasu-github-pr-maker" },
     { name = "nyanpasu-github-reviewer" },
     { name = "nyanpasu-yunxiao" },
+    { name = "nyanpasu-yunxiao-mr-maker" },
     { name = "nyanpasu-yunxiao-reviewer" },
     { name = "pytest" },
     { name = "pytest-rerunfailures" },
@@ -529,6 +531,7 @@ dev = [
     { name = "nyanpasu-github-pr-maker", editable = "packages/nyanpasu-github-pr-maker" },
     { name = "nyanpasu-github-reviewer", editable = "packages/nyanpasu-github-reviewer" },
     { name = "nyanpasu-yunxiao", editable = "packages/nyanpasu-yunxiao" },
+    { name = "nyanpasu-yunxiao-mr-maker", editable = "packages/nyanpasu-yunxiao-mr-maker" },
     { name = "nyanpasu-yunxiao-reviewer", editable = "packages/nyanpasu-yunxiao-reviewer" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-rerunfailures", specifier = ">=16.7" },
@@ -619,6 +622,30 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "nyanpasu", editable = "." },
+    { name = "pydantic", specifier = ">=2.12.0" },
+]
+
+[[package]]
+name = "nyanpasu-yunxiao-mr-maker"
+version = "0.1.0"
+source = { editable = "packages/nyanpasu-yunxiao-mr-maker" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "loguru" },
+    { name = "nyanpasu" },
+    { name = "nyanpasu-yunxiao" },
+    { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
+    { name = "pydantic", version = "2.14.0b2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.125.0" },
+    { name = "httpx", specifier = ">=0.28.1" },
+    { name = "loguru", specifier = ">=0.7.3" },
+    { name = "nyanpasu", editable = "." },
+    { name = "nyanpasu-yunxiao", editable = "packages/nyanpasu-yunxiao" },
     { name = "pydantic", specifier = ">=2.12.0" },
 ]
 

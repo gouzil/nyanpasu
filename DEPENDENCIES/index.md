@@ -21,6 +21,7 @@ Package versions and complete transitive dependencies remain authoritative in [p
 | [gh-llm](gh-llm.md)                                           | Required by the current reviewer workflow         | PR context, review locations, threads, and review submission |
 | [gh-slate](gh-slate.md)                                       | Required by the current reviewer workflow         | The `nyanpasu-review` GitHub dashboard comment               |
 | Yunxiao Codeup personal access token                          | Required for Yunxiao merge request review         | Codeup OpenAPI authentication                                |
+| Git push access to the configured Codeup remote               | Required for Yunxiao merge request creation       | Pushing the task branch before MR creation                   |
 | [SQLite](sqlite.md)                                           | Python module required; CLI optional              | Persistent task state and optional manual diagnostics        |
 
 ## Agent skills

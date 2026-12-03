@@ -49,6 +49,7 @@ dev = [
   "nyanpasu-github-pr-maker",
   "nyanpasu-github-reviewer",
   "nyanpasu-yunxiao",
+  "nyanpasu-yunxiao-mr-maker",
   "nyanpasu-yunxiao-reviewer",
   "ty>=0.0.108",
   "ruff>=0.17.6",
@@ -62,6 +63,7 @@ members = [
   "packages/nyanpasu-github-pr-maker",
   "packages/nyanpasu-github-reviewer",
   "packages/nyanpasu-yunxiao",
+  "packages/nyanpasu-yunxiao-mr-maker",
   "packages/nyanpasu-yunxiao-reviewer",
 ]
 
@@ -71,6 +73,7 @@ nyanpasu-github = { workspace = true }
 nyanpasu-github-pr-maker = { workspace = true }
 nyanpasu-github-reviewer = { workspace = true }
 nyanpasu-yunxiao = { workspace = true }
+nyanpasu-yunxiao-mr-maker = { workspace = true }
 nyanpasu-yunxiao-reviewer = { workspace = true }
 
 [tool.ruff]
@@ -122,7 +125,7 @@ future-annotations = true
 
 [tool.ruff.lint.isort]
 required-imports = ["from __future__ import annotations"]
-known-first-party = ["nyanpasu", "nyanpasu_github_reviewer", "nyanpasu_yunxiao", "nyanpasu_yunxiao_reviewer"]
+known-first-party = ["nyanpasu", "nyanpasu_github_reviewer", "nyanpasu_yunxiao", "nyanpasu_yunxiao_mr_maker", "nyanpasu_yunxiao_reviewer"]
 combine-as-imports = true
 
 [tool.ruff.lint.flake8-type-checking]

@@ -10,7 +10,7 @@ from nyanpasu_yunxiao.models import (
     YunxiaoRepoSettings,
     yunxiao_integration_from_config,
 )
-from nyanpasu_yunxiao.workspace import change_request_workspace_ref
+from nyanpasu_yunxiao.workspace import branch_workspace_ref, change_request_workspace_ref
 
 __all__ = [
     "ChangeRequest",
@@ -20,6 +20,7 @@ __all__ = [
     "YunxiaoApiError",
     "YunxiaoIntegrationConfig",
     "YunxiaoRepoSettings",
+    "branch_workspace_ref",
     "change_request_workspace_ref",
     "instruction_documents_for_repo",
     "yunxiao_integration_from_config",

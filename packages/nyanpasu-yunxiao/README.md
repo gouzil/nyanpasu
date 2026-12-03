@@ -17,4 +17,4 @@ token_env = "YUNXIAO_TOKEN"
 
 Repositories are identified by their Codeup path (`<organization>/<project>/<repo>`) and numeric repository ID. The client uses the repository ID for OpenAPI calls and the path for context keys and memory audiences.
 
-The client covers the merge request operations the reviewer needs: reading an open merge request, listing open merge requests, reading patch sets and the changed file tree, and posting a global comment. It does not wrap pipelines, work items, or webhook administration.
+The client covers the merge request operations the plugins need: reading an open merge request, listing open merge requests, reading patch sets and the changed file tree, creating a merge request, and posting a global comment. It does not wrap pipelines, work items, or webhook administration.

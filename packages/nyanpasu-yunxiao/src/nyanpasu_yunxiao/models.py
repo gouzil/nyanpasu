@@ -149,6 +149,8 @@ class ChangeRequest(YunxiaoModel):
     author: str = ""
     draft: bool = False
     updated_at: str = ""
+    total_comments: int = 0
+    unresolved_comments: int = 0
     head_sha: str = ""
     base_sha: str = ""
     patch_set_id: str = ""
@@ -187,6 +189,8 @@ class ChangeRequest(YunxiaoModel):
             author=str(author.get("name") or author.get("username") or data.get("author") or ""),
             draft=bool(data.get("workInProgress") or data.get("work_in_progress") or _is_wip(data.get("title"))),
             updated_at=str(data.get("updateTime") or data.get("updatedAt") or data.get("updated_at") or ""),
+            total_comments=int(data.get("totalCommentCount") or 0),
+            unresolved_comments=int(data.get("unResolvedCommentCount") or 0),
             head_sha=str(last_commit.get("id") or ""),
             base_sha=str(data.get("baseSha") or ""),
         )
