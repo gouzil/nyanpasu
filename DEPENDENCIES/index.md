@@ -8,21 +8,22 @@ Package versions and complete transitive dependencies remain authoritative in [p
 
 ## Runtime and code review plugins
 
-| Dependency                                                    | Required?                                         | Used for                                                     |
-| ------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------ |
-| [Python](python.md)                                           | Required                                          | Service and Python CLI runtime                               |
-| [uv](uv.md)                                                   | Required for the documented source installation   | Python, workspace dependencies, and standalone tools         |
-| [Git](git.md)                                                 | Required for repository tasks                     | Clones, workspaces, revisions, and diffs                     |
-| [Nyanpasu packages and Python runtime libraries](nyanpasu.md) | Core required; plugins depend on enabled features | Service, GitHub helpers, reviewer, and optional PR maker     |
-| [Codex CLI](codex.md)                                         | Choose one backend                                | Agent execution through Codex                                |
-| [bubblewrap](bubblewrap.md)                                   | Required for the Codex Linux/WSL2 sandbox         | Codex native sandbox execution                               |
-| [Claude Code](claude-code.md)                                 | Choose one backend                                | Agent execution through Claude Code                          |
-| [GitHub CLI (`gh`)](github-cli.md)                            | Required for either GitHub plugin                 | GitHub authentication and API operations                     |
-| [gh-llm](gh-llm.md)                                           | Required by the current reviewer workflow         | PR context, review locations, threads, and review submission |
-| [gh-slate](gh-slate.md)                                       | Required by the current reviewer workflow         | The `nyanpasu-review` GitHub dashboard comment               |
-| Yunxiao Codeup personal access token                          | Required for Yunxiao review, MR creation, and CI  | Codeup and Flow OpenAPI authentication                       |
-| Git push access to the configured Codeup remote               | Required for Yunxiao merge request creation       | Pushing the task branch before MR creation                   |
-| [SQLite](sqlite.md)                                           | Python module required; CLI optional              | Persistent task state and optional manual diagnostics        |
+| Dependency                                                       | Required?                                         | Used for                                                     |
+| ---------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------ |
+| [Python](python.md)                                              | Required                                          | Service and Python CLI runtime                               |
+| [uv](uv.md)                                                      | Required for the documented source installation   | Python, workspace dependencies, and standalone tools         |
+| [Git](git.md)                                                    | Required for repository tasks                     | Clones, workspaces, revisions, and diffs                     |
+| [Nyanpasu packages and Python runtime libraries](nyanpasu.md)    | Core required; plugins depend on enabled features | Service, GitHub helpers, reviewer, and optional PR maker     |
+| [Codex CLI](codex.md)                                            | Choose one backend                                | Agent execution through Codex                                |
+| [bubblewrap](bubblewrap.md)                                      | Required for the Codex Linux/WSL2 sandbox         | Codex native sandbox execution                               |
+| [Claude Code](claude-code.md)                                    | Choose one backend                                | Agent execution through Claude Code                          |
+| [GitHub CLI (`gh`)](github-cli.md)                               | Required for either GitHub plugin                 | GitHub authentication and API operations                     |
+| [gh-llm](gh-llm.md)                                              | Required by the current reviewer workflow         | PR context, review locations, threads, and review submission |
+| [gh-slate](gh-slate.md)                                          | Required by the current reviewer workflow         | The `nyanpasu-review` GitHub dashboard comment               |
+| [Yunxiao CLI (`yunxiao`)](https://github.com/gouzil/yunxiao-cli) | Required for all Yunxiao plugins                  | Authentication and every Codeup/Flow API call                |
+| [yx-llm](https://github.com/gouzil/yunxiao-llm)                  | Required for Yunxiao reviewer context and writes  | MR snapshot, comments, checks, inline comments, review       |
+| Git push access to the configured Codeup remote                  | Required for Yunxiao merge request creation       | Pushing the task branch before MR creation                   |
+| [SQLite](sqlite.md)                                              | Python module required; CLI optional              | Persistent task state and optional manual diagnostics        |
 
 ## Agent skills
 

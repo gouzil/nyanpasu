@@ -13,10 +13,7 @@ enabled = ["yunxiao_mr_maker"]
 [integrations.yunxiao]
 endpoint = "openapi-rdc.aliyuncs.com"
 organization = "your-organization-id"
-token_env = "YUNXIAO_TOKEN"
-
-[backends.codex.process]
-pass_env = ["YUNXIAO_TOKEN"]
+cli_bin = "yunxiao"
 
 [tasks.kinds."yunxiao_mr_maker.create".execution]
 backend = "codex"
@@ -37,7 +34,7 @@ base_branches = ["main"]
 pipeline_ids = [123456] # Optional Flow pipelines used for follow-up CI evidence.
 ```
 
-The agent needs Git push access to `git_remote`; the plugin token is used only for OpenAPI calls. `dry_run = true` asks the agent to commit locally without pushing or creating a merge request.
+The service account needs an authenticated `yunxiao` CLI; all Codeup access goes through `yunxiao api`. The agent needs Git push access to `git_remote`. `dry_run = true` asks the agent to commit locally without pushing or creating a merge request.
 
 ## API
 

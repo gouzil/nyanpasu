@@ -6,13 +6,13 @@ import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
-import httpx
 from fastapi import APIRouter, HTTPException
 from loguru import logger
 
 from nyanpasu.git_ops import safe_slug
 from nyanpasu.models import AgentTask, TaskAction, TaskStatus
-from nyanpasu_yunxiao.client import CodeupClient, YunxiaoApiError
+from nyanpasu_yunxiao.client import CodeupClient
+from nyanpasu_yunxiao.errors import YunxiaoApiError, YunxiaoCliError
 from nyanpasu_yunxiao.instructions import instruction_documents_for_repo
 from nyanpasu_yunxiao.models import (
     ChangeRequest,
@@ -240,7 +240,7 @@ class YunxiaoMrMakerPlugin:
                 description=publish.body,
                 draft=publish.draft,
             )
-        except (YunxiaoApiError, httpx.HTTPError) as exc:
+        except (YunxiaoApiError, YunxiaoCliError) as exc:
             logger.exception("yunxiao mr maker could not create merge request task_id={}", task.task_id)
             await self._record_failure(publish, task.task_id, str(exc))
             return
@@ -249,7 +249,7 @@ class YunxiaoMrMakerPlugin:
             return
         try:
             detailed = await self.client.get_change_request(settings, mr.iid)
-        except (YunxiaoApiError, httpx.HTTPError):
+        except (YunxiaoApiError, YunxiaoCliError):
             logger.warning("yunxiao mr maker could not refresh created merge request {}", mr.iid)
             detailed = mr
         published = detailed if detailed.web_url else detailed.model_copy(update={"web_url": mr.web_url})

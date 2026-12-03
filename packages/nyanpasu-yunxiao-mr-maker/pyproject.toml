@@ -6,7 +6,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.125.0",
-  "httpx>=0.28.1",
   "loguru>=0.7.3",
   "nyanpasu",
   "nyanpasu-yunxiao",

@@ -29,6 +29,9 @@ class YunxiaoReviewerConfig(YunxiaoReviewerModel):
     max_inline_comments: int = Field(default=20, ge=0, le=100)
     ci_max_runs: int = Field(default=10, ge=1, le=50)
     ci_log_jobs: int = Field(default=3, ge=0, le=10)
+    yx_llm_bin: str | None = "yx-llm"
+    yx_llm_timeout_seconds: float = Field(default=120, gt=0)
+    submit_review_opinion: bool = False
 
     @field_validator("repos", mode="after")
     @classmethod

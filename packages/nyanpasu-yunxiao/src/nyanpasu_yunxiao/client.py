@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+from typing import Any, Protocol
 
-import httpx
-
+from nyanpasu_yunxiao.errors import YunxiaoApiError as YunxiaoApiError
 from nyanpasu_yunxiao.models import (
     ChangedFile,
     ChangeRequest,
@@ -22,36 +22,30 @@ PAGE_SIZE = 100
 MAX_PAGES = 20
 
 
-class YunxiaoApiError(RuntimeError):
-    def __init__(self, method: str, path: str, status: int, code: str, message: str) -> None:
-        self.method = method
-        self.path = path
-        self.status = status
-        self.code = code
-        self.message = message
-        super().__init__(f"{method} {path} failed with {status} {code}: {message}")
+class ApiRunner(Protocol):
+    def api(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Any | None = None,
+        json_body: Any | None = None,
+    ) -> Any: ...
 
 
 class CodeupClient:
-    """Small async client for the Yunxiao Codeup merge request OpenAPI."""
+    """Async Codeup/Flow client backed by the `yunxiao` CLI."""
 
-    def __init__(
-        self,
-        config: YunxiaoIntegrationConfig,
-        *,
-        transport: httpx.AsyncBaseTransport | None = None,
-        timeout: float = 30,
-    ) -> None:
+    def __init__(self, config: YunxiaoIntegrationConfig, *, runner: ApiRunner | None = None) -> None:
         self.config = config
-        self._client = httpx.AsyncClient(
-            base_url=config.api_base,
-            headers=config.headers(),
-            timeout=timeout,
-            transport=transport,
-        )
+        if runner is None:
+            from nyanpasu_yunxiao.cli import YunxiaoCli
+
+            runner = YunxiaoCli(config)
+        self._cli = runner
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        return None
 
     async def get_change_request(self, repo: YunxiaoRepoSettings, iid: int) -> ChangeRequest:
         data = await self._request("GET", self._repo_path(repo, f"changeRequests/{iid}"))
@@ -208,6 +202,22 @@ class CodeupClient:
         data = await self._request("POST", self._repo_path(repo, f"changeRequests/{iid}/comments"), json=body)
         return data if isinstance(data, dict) else {}
 
+    async def review_change_request(
+        self,
+        repo: YunxiaoRepoSettings,
+        iid: int,
+        *,
+        opinion: str,
+        comment: str | None = None,
+    ) -> dict[str, Any]:
+        if opinion not in {"PASS", "NOT_PASS"}:
+            raise ValueError("review opinion must be PASS or NOT_PASS")
+        body: dict[str, Any] = {"reviewOpinion": opinion}
+        if comment:
+            body["reviewComment"] = comment
+        data = await self._request("POST", self._repo_path(repo, f"changeRequests/{iid}/review"), json=body)
+        return data if isinstance(data, dict) else {}
+
     async def list_pipelines(self, *, name: str | None = None) -> tuple[FlowPipeline, ...]:
         params: dict[str, Any] = {"perPage": 100}
         if name:
@@ -292,24 +302,13 @@ class CodeupClient:
         return f"/oapi/v1/codeup/organizations/{self.config.organization}/repositories/{repo.repo_id}/{suffix}"
 
     async def _request(self, method: str, path: str, **kwargs: Any) -> Any:
-        response = await self._client.request(method, path, **kwargs)
-        if response.status_code >= 400:
-            raise _api_error(method, path, response)
-        if not response.content:
-            return None
-        return response.json()
-
-
-def _api_error(method: str, path: str, response: httpx.Response) -> YunxiaoApiError:
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    code = str(payload.get("errorCode") or payload.get("code") or "")
-    message = str(payload.get("errorMessage") or payload.get("message") or response.text[:500])
-    return YunxiaoApiError(method, path, response.status_code, code, message)
+        return await asyncio.to_thread(
+            self._cli.api,
+            method,
+            path,
+            params=kwargs.get("params"),
+            json_body=kwargs.get("json"),
+        )
 
 
 def _commit_matches(head_sha: str, candidate: str) -> bool:

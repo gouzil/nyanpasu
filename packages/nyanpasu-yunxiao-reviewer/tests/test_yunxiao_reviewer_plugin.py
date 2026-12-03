@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
     from nyanpasu.plugins import PluginRuntime
     from nyanpasu_yunxiao.client import CodeupClient
+    from nyanpasu_yunxiao.yx_llm import YxLlm
 
 
 class FakeRuntime:
@@ -54,6 +55,26 @@ class FakeRuntime:
     async def submit(self, task: AgentTask) -> dict[str, Any]:
         self.tasks.append(task)
         return {"accepted": True, "task_id": task.task_id}
+
+
+class FakeYxLlm:
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+
+    def view(self, repo: Any, iid: int) -> str:
+        return "yx-llm context"
+
+    def comment(self, repo: Any, iid: int, body: str) -> str:
+        self.calls.append(("comment", iid, body))
+        return "ok"
+
+    def review_comment(self, repo: Any, iid: int, **kwargs: Any) -> str:
+        self.calls.append(("review_comment", iid, kwargs))
+        return "ok"
+
+    def review(self, repo: Any, iid: int, *, opinion: str, body: str | None = None) -> str:
+        self.calls.append(("review", iid, opinion, body))
+        return "ok"
 
 
 class FakeCodeupClient:
@@ -105,7 +126,7 @@ def make_change_request(**overrides: Any) -> ChangeRequest:
 
 
 async def setup_plugin(
-    tmp_path: Path, *, webhook_secret: str | None = None
+    tmp_path: Path, *, webhook_secret: str | None = None, submit_review_opinion: bool = False
 ) -> tuple[YunxiaoReviewerPlugin, FakeRuntime]:
     runtime = FakeRuntime(tmp_path / "state.db", tmp_path)
     plugin = YunxiaoReviewerPlugin()
@@ -119,6 +140,8 @@ async def setup_plugin(
         },
         webhook_secret=webhook_secret,
         poll_enabled=False,
+        yx_llm_bin=None,
+        submit_review_opinion=submit_review_opinion,
     )
     await plugin.setup(cast("PluginRuntime", runtime), config)
     return plugin, runtime
@@ -236,6 +259,43 @@ async def test_post_process_publishes_inline_findings(tmp_path: Path) -> None:
     assert kwargs["line_number"] == 9
     assert kwargs["from_patch_set_id"] == "base-ps"
     assert kwargs["to_patch_set_id"] == "head-ps"
+
+
+@pytest.mark.anyio
+async def test_post_process_uses_yx_llm_for_publication(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path, submit_review_opinion=True)
+    fake_client = FakeCodeupClient(make_change_request())
+    plugin.client = cast("CodeupClient", fake_client)
+    yx = FakeYxLlm()
+    plugin.yx_llm = cast("YxLlm", yx)
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    (worktree / ".nyanpasu-review.json").write_text(
+        '{"findings":[{"path":"src/app.py","line":9,"severity":"high","body":"fix"}]}',
+        encoding="utf-8",
+    )
+    mr = make_change_request(
+        changed_files=(ChangedFile(path="src/app.py", old_path="src/app.py", additions=1, deletions=0),),
+        base_patch_set_id="base-ps",
+    )
+    task = plugin._task_for(mr, "test", "delivery-1")
+    result = TaskRunResult(
+        task_id=task.task_id,
+        status=TaskStatus.COMPLETED,
+        backend="codex",
+        thread_id=None,
+        turn_id=None,
+        final_message="Summary.",
+        session_worktree=worktree,
+    )
+
+    await plugin.post_process(task, result)
+
+    assert yx.calls[0] == ("comment", 7, "Summary.")
+    assert yx.calls[1][0] == "review_comment"
+    assert yx.calls[1][2]["path"] == "src/app.py"
+    assert yx.calls[2][0] == "review"
+    assert yx.calls[2][2] == "NOT_PASS"
 
 
 @pytest.mark.anyio

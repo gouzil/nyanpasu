@@ -208,13 +208,14 @@ github_remote = "https://github.com/owner/repo.git"
 base_branches = ["main"]
 
 # Yunxiao Codeup merge request review and creation. Add "yunxiao_reviewer" and/or
-# "yunxiao_mr_maker" to plugins.enabled to activate them. The plugins use the
-# OpenAPI token themselves; the review agent does not need it because the service
-# publishes the review comment. The maker agent only needs Git push access.
+# "yunxiao_mr_maker" to plugins.enabled to activate them. All Codeup/Flow access
+# goes through the `yunxiao` CLI, so run `yunxiao auth login` for the service
+# account. The reviewer also uses `yx-llm` when installed. The maker agent only
+# needs Git push access.
 [integrations.yunxiao]
 endpoint = "openapi-rdc.aliyuncs.com"
 organization = "your-organization-id"
-token_env = "YUNXIAO_TOKEN"
+cli_bin = "yunxiao"
 
 [tasks.kinds."yunxiao_reviewer.review".execution]
 backend = "codex"
@@ -231,6 +232,9 @@ inline_comments = true
 max_inline_comments = 20
 ci_max_runs = 10
 ci_log_jobs = 3
+yx_llm_bin = "yx-llm"
+yx_llm_timeout_seconds = 120
+submit_review_opinion = false
 
 [plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo"]
 repo_id = 1234567

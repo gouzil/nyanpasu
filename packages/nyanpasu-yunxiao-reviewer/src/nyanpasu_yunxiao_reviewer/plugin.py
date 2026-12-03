@@ -6,12 +6,12 @@ import json
 from contextlib import suppress
 from typing import TYPE_CHECKING, Annotated, Any
 
-import httpx
 from fastapi import APIRouter, Header, HTTPException, Request
 from loguru import logger
 
 from nyanpasu.models import AgentTask, TaskAction, TaskStatus
-from nyanpasu_yunxiao.client import CodeupClient, YunxiaoApiError
+from nyanpasu_yunxiao.client import CodeupClient
+from nyanpasu_yunxiao.errors import YunxiaoApiError, YunxiaoCliError
 from nyanpasu_yunxiao.instructions import instruction_documents_for_repo
 from nyanpasu_yunxiao.models import (
     ChangeRequest,
@@ -20,6 +20,7 @@ from nyanpasu_yunxiao.models import (
     yunxiao_integration_from_config,
 )
 from nyanpasu_yunxiao.workspace import change_request_workspace_ref
+from nyanpasu_yunxiao.yx_llm import YxLlm
 from nyanpasu_yunxiao_reviewer.events import (
     ReviewAction,
     ReviewEvent,
@@ -58,6 +59,7 @@ class YunxiaoReviewerPlugin:
         self.integration: YunxiaoIntegrationConfig | None = None
         self.runtime: PluginRuntime | None = None
         self.client: CodeupClient | None = None
+        self.yx_llm: YxLlm | None = None
         self.store: YunxiaoReviewerStore | None = None
         self.poller_task: asyncio.Task[None] | None = None
 
@@ -70,6 +72,15 @@ class YunxiaoReviewerPlugin:
             runtime.config.integrations.get("yunxiao"), cwd=runtime.config.state_dir
         )
         self.client = CodeupClient(self.integration)
+        self.yx_llm = (
+            YxLlm(
+                self.integration,
+                bin=config.yx_llm_bin,
+                timeout=config.yx_llm_timeout_seconds,
+            )
+            if config.yx_llm_bin
+            else None
+        )
         self.store = YunxiaoReviewerStore(runtime.config.db_path)
         runtime.add_router(
             self._router(),
@@ -148,7 +159,7 @@ class YunxiaoReviewerPlugin:
             raise HTTPException(status_code=400, detail=f"repository is not configured: {change_request.repo}")
         try:
             live = await self.client.load_change_request(settings, change_request.iid)
-        except (YunxiaoApiError, httpx.HTTPError) as exc:
+        except (YunxiaoApiError, YunxiaoCliError) as exc:
             logger.warning("yunxiao webhook could not refresh {}: {}", change_request.key, exc)
             raise HTTPException(status_code=503, detail="could not refresh the merge request") from exc
         reason = self._ineligible(live, settings)
@@ -211,21 +222,28 @@ class YunxiaoReviewerPlugin:
                     "metadata": {**task.metadata, "change_request": live.model_dump(mode="json")},
                 }
             )
+        external_context = ""
+        if self.yx_llm is not None:
+            try:
+                external_context = (await asyncio.to_thread(self.yx_llm.view, settings, live.iid))[:30000]
+            except (YunxiaoCliError, OSError):
+                logger.exception("yunxiao reviewer could not read yx-llm context for {}", live.key)
         comments = ()
-        try:
-            comments = (await self.client.list_comments(settings, live.iid))[-50:]
-        except Exception:
-            logger.exception("yunxiao reviewer could not read comments for {}", live.key)
         ci = None
-        try:
-            ci = await self.client.flow_ci_snapshot(
-                settings,
-                live,
-                max_runs=self.config.ci_max_runs,
-                log_jobs=self.config.ci_log_jobs,
-            )
-        except Exception:
-            logger.exception("yunxiao reviewer could not read Flow CI for {}", live.key)
+        if not external_context:
+            try:
+                comments = (await self.client.list_comments(settings, live.iid))[-50:]
+            except Exception:
+                logger.exception("yunxiao reviewer could not read comments for {}", live.key)
+            try:
+                ci = await self.client.flow_ci_snapshot(
+                    settings,
+                    live,
+                    max_runs=self.config.ci_max_runs,
+                    log_jobs=self.config.ci_log_jobs,
+                )
+            except Exception:
+                logger.exception("yunxiao reviewer could not read Flow CI for {}", live.key)
         trigger = str(task.metadata.get("trigger") or "")
         return task.model_copy(
             update={
@@ -236,6 +254,7 @@ class YunxiaoReviewerPlugin:
                     "{{NYANPASU_WORKTREE}}",
                     comments=comments,
                     ci=ci,
+                    external_context=external_context,
                     trigger=trigger,
                 ),
                 "developer_instructions": build_review_instructions(self.config, live),
@@ -279,32 +298,51 @@ class YunxiaoReviewerPlugin:
         content = result.final_message.strip()[:65000]
         comment_id = ""
         if content:
-            try:
-                response = await self.client.create_comment(
-                    settings,
-                    change_request.iid,
-                    content,
-                    patch_set_id=change_request.patch_set_id,
-                )
-            except (YunxiaoApiError, httpx.HTTPError):
-                logger.exception(
-                    "yunxiao reviewer could not publish global review repo={} iid={} task_id={}",
-                    change_request.repo,
-                    change_request.iid,
-                    task.task_id,
-                )
-                return
-            comment_id = str(
-                response.get("comment_biz_id")
-                or response.get("id")
-                or response.get("commentId")
-                or response.get("bizId")
-                or ""
+            if self.yx_llm is not None:
+                try:
+                    await asyncio.to_thread(self.yx_llm.comment, settings, change_request.iid, content)
+                except (YunxiaoCliError, OSError):
+                    logger.exception("yunxiao reviewer could not publish global review through yx-llm")
+                    response = await self._publish_global_api(change_request, settings, content, task.task_id)
+                    if response is None:
+                        return
+                    comment_id = response
+                else:
+                    comment_id = "yx-llm"
+            else:
+                response = await self._publish_global_api(change_request, settings, content, task.task_id)
+                if response is None:
+                    return
+                comment_id = response
+        findings = (
+            load_review_findings(
+                result.session_worktree,
+                changed_paths={item.path for item in change_request.changed_files},
+                limit=self.config.max_inline_comments,
             )
-        inline_count = await self._publish_inline(change_request, settings, result)
+            if (self.config.inline_comments or self.config.submit_review_opinion)
+            else []
+        )
+        inline_count = await self._publish_inline(change_request, settings, findings)
         if not content and inline_count == 0:
             logger.info("yunxiao reviewer had no review body or inline findings task_id={}", task.task_id)
             return
+        if self.config.submit_review_opinion:
+            opinion = "NOT_PASS" if findings else "PASS"
+            if self.yx_llm is not None:
+                try:
+                    await asyncio.to_thread(
+                        self.yx_llm.review,
+                        settings,
+                        change_request.iid,
+                        opinion=opinion,
+                        body=content or None,
+                    )
+                except (YunxiaoCliError, OSError):
+                    logger.exception("yunxiao reviewer could not submit review opinion through yx-llm")
+                    await self._submit_review_api(settings, change_request, opinion, content)
+            else:
+                await self._submit_review_api(settings, change_request, opinion, content)
         self.store.record_publication(
             task_id=task.task_id,
             repo=change_request.repo,
@@ -321,11 +359,60 @@ class YunxiaoReviewerPlugin:
             inline_count,
         )
 
+    async def _submit_review_api(
+        self,
+        settings: YunxiaoRepoSettings,
+        change_request: ChangeRequest,
+        opinion: str,
+        content: str,
+    ) -> None:
+        assert self.client is not None
+        try:
+            await self.client.review_change_request(
+                settings,
+                change_request.iid,
+                opinion=opinion,
+                comment=content or None,
+            )
+        except (YunxiaoApiError, YunxiaoCliError):
+            logger.exception("yunxiao reviewer could not submit review opinion through yunxiao api")
+
+    async def _publish_global_api(
+        self,
+        change_request: ChangeRequest,
+        settings: YunxiaoRepoSettings,
+        content: str,
+        task_id: str,
+    ) -> str | None:
+        assert self.client is not None
+        try:
+            response = await self.client.create_comment(
+                settings,
+                change_request.iid,
+                content,
+                patch_set_id=change_request.patch_set_id,
+            )
+        except (YunxiaoApiError, YunxiaoCliError):
+            logger.exception(
+                "yunxiao reviewer could not publish global review repo={} iid={} task_id={}",
+                change_request.repo,
+                change_request.iid,
+                task_id,
+            )
+            return None
+        return str(
+            response.get("comment_biz_id")
+            or response.get("id")
+            or response.get("commentId")
+            or response.get("bizId")
+            or ""
+        )
+
     async def _publish_inline(
         self,
         change_request: ChangeRequest,
         settings: YunxiaoRepoSettings,
-        result: TaskRunResult,
+        findings: list[ReviewFinding],
     ) -> int:
         assert self.config is not None
         assert self.client is not None
@@ -334,35 +421,60 @@ class YunxiaoReviewerPlugin:
         if not change_request.patch_set_id or not change_request.base_patch_set_id:
             logger.warning("yunxiao reviewer cannot publish inline comments without patch set ids")
             return 0
-        findings = load_review_findings(
-            result.session_worktree,
-            changed_paths={item.path for item in change_request.changed_files},
-            limit=self.config.max_inline_comments,
-        )
         published = 0
         for finding in findings:
             body = f"[{finding.severity}] {finding.body}".strip()[:65000]
             try:
-                await self.client.create_comment(
-                    settings,
-                    change_request.iid,
-                    body,
-                    comment_type="INLINE_COMMENT",
-                    patch_set_id=change_request.patch_set_id,
-                    file_path=finding.path,
-                    line_number=finding.line,
-                    from_patch_set_id=change_request.base_patch_set_id,
-                    to_patch_set_id=change_request.patch_set_id,
-                )
-            except (YunxiaoApiError, httpx.HTTPError, ValueError):
+                if self.yx_llm is not None:
+                    await asyncio.to_thread(
+                        self.yx_llm.review_comment,
+                        settings,
+                        change_request.iid,
+                        path=finding.path,
+                        line=finding.line,
+                        patchset=change_request.patch_set_id,
+                        from_patchset=change_request.base_patch_set_id,
+                        to_patchset=change_request.patch_set_id,
+                        body=body,
+                    )
+                else:
+                    await self.client.create_comment(
+                        settings,
+                        change_request.iid,
+                        body,
+                        comment_type="INLINE_COMMENT",
+                        patch_set_id=change_request.patch_set_id,
+                        file_path=finding.path,
+                        line_number=finding.line,
+                        from_patch_set_id=change_request.base_patch_set_id,
+                        to_patch_set_id=change_request.patch_set_id,
+                    )
+            except (YunxiaoApiError, YunxiaoCliError, ValueError, OSError):
                 logger.exception(
-                    "yunxiao reviewer could not publish inline finding repo={} iid={} path={} line={}",
+                    "yunxiao reviewer could not publish inline finding through yx-llm repo={} iid={} path={} line={}",
                     change_request.repo,
                     change_request.iid,
                     finding.path,
                     finding.line,
                 )
-                continue
+                if self.yx_llm is not None:
+                    try:
+                        await self.client.create_comment(
+                            settings,
+                            change_request.iid,
+                            body,
+                            comment_type="INLINE_COMMENT",
+                            patch_set_id=change_request.patch_set_id,
+                            file_path=finding.path,
+                            line_number=finding.line,
+                            from_patch_set_id=change_request.base_patch_set_id,
+                            to_patch_set_id=change_request.patch_set_id,
+                        )
+                    except (YunxiaoApiError, YunxiaoCliError, ValueError):
+                        logger.exception("yunxiao reviewer could not publish inline finding through the API either")
+                        continue
+                else:
+                    continue
             published += 1
         return published
 

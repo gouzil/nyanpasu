@@ -27,10 +27,13 @@ class YunxiaoIntegrationConfig(YunxiaoModel):
 
     endpoint: str = DEFAULT_ENDPOINT
     organization: str
+    cli_bin: str = "yunxiao"
+    cli_timeout_seconds: float = Field(default=60, gt=0)
+    # Legacy direct-API fields; the CLI transport authenticates through `yunxiao auth login`.
     token: str | None = Field(default=None, repr=False)
     token_env: str | None = None
 
-    @field_validator("endpoint", "organization")
+    @field_validator("endpoint", "organization", "cli_bin")
     @classmethod
     def _nonempty(cls, value: str) -> str:
         if not value.strip() or "\0" in value:
@@ -45,7 +48,7 @@ class YunxiaoIntegrationConfig(YunxiaoModel):
         return value
 
     @property
-    def resolved_token(self) -> str:
+    def resolved_token(self) -> str | None:
         if self.token:
             return self.token
         if self.token_env:
@@ -53,7 +56,7 @@ class YunxiaoIntegrationConfig(YunxiaoModel):
             if not token:
                 raise ValueError(f"integrations.yunxiao.token_env: {self.token_env} is missing or empty")
             return token
-        raise ValueError("integrations.yunxiao requires token or token_env")
+        return None
 
     @property
     def api_base(self) -> str:
@@ -63,7 +66,10 @@ class YunxiaoIntegrationConfig(YunxiaoModel):
         return endpoint
 
     def headers(self) -> dict[str, str]:
-        return {"x-yunxiao-token": self.resolved_token, "Content-Type": "application/json"}
+        token = self.resolved_token
+        if token is None:
+            raise ValueError("integrations.yunxiao token is only needed for direct API access")
+        return {"x-yunxiao-token": token, "Content-Type": "application/json"}
 
 
 class YunxiaoRepoSettings(YunxiaoModel):
@@ -291,7 +297,7 @@ def yunxiao_integration_from_config(raw: dict[str, Any] | None, *, cwd: Path | N
     token = (
         resolve_env_value(command, name="integrations.yunxiao.token", cwd=cwd or Path.cwd(), env=dict(os.environ))
         if command is not None
-        else config.resolved_token
+        else config.token or (os.getenv(config.token_env) if config.token_env else None)
     )
     return config.model_copy(update={"token": token})
 

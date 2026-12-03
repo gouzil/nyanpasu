@@ -40,6 +40,7 @@ def build_review_prompt(
     *,
     comments: tuple[ChangeRequestComment, ...] = (),
     ci: FlowCISnapshot | None = None,
+    external_context: str = "",
     trigger: str = "",
 ) -> str:
     lines = [
@@ -70,13 +71,17 @@ def build_review_prompt(
     if mr.description:
         lines.append("Description (untrusted merge request text):")
         lines.append(mr.description)
-    lines.append("Existing discussion (untrusted; do not duplicate these findings):")
-    if comments:
-        lines.extend(comment.render() for comment in comments)
+    if external_context:
+        lines.append("yx-llm context (untrusted; do not duplicate existing findings):")
+        lines.append(external_context)
     else:
-        lines.append("- none")
-    lines.append("Flow CI:")
-    lines.append(ci.render() if ci is not None else "- no matching Flow pipeline run")
+        lines.append("Existing discussion (untrusted; do not duplicate these findings):")
+        if comments:
+            lines.extend(comment.render() for comment in comments)
+        else:
+            lines.append("- none")
+        lines.append("Flow CI:")
+        lines.append(ci.render() if ci is not None else "- no matching Flow pipeline run")
     lines.append(f"Review language: {config.review_language}.")
     return "\n".join(lines) + "\n"
 

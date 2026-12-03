@@ -13,10 +13,7 @@ enabled = ["yunxiao_reviewer"]
 [integrations.yunxiao]
 endpoint = "openapi-rdc.aliyuncs.com"
 organization = "your-organization-id"
-token_env = "YUNXIAO_TOKEN"
-
-[backends.codex.process]
-pass_env = ["YUNXIAO_TOKEN"]
+cli_bin = "yunxiao"
 
 [tasks.kinds."yunxiao_reviewer.review".execution]
 backend = "codex"
@@ -33,6 +30,9 @@ inline_comments = true
 max_inline_comments = 20
 ci_max_runs = 10
 ci_log_jobs = 3
+yx_llm_bin = "yx-llm"
+yx_llm_timeout_seconds = 120
+submit_review_opinion = false
 
 [plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo"]
 repo_id = 1234567
@@ -56,6 +56,16 @@ When `webhook_secret` is set, the plugin accepts the secret from `X-Codeup-Token
 ## Polling
 
 Polling is enabled by default. The first cycle records the current head of each open merge request without reviewing it. Later head changes are submitted once. Set `poll_review_existing = true` to review open merge requests on the first cycle. Polling and webhooks share the head-based dedupe key, so the same head is reviewed once.
+
+## CLI and yx-llm
+
+The reviewer uses the `yunxiao` CLI for all Codeup/Flow access. Install and authenticate it for the service account:
+
+```bash
+yunxiao auth login
+```
+
+For LLM-oriented MR context and review publication, install [`yx-llm`](https://github.com/gouzil/yunxiao-llm) and set `yx_llm_bin`. When available, `yx-llm mr view` supplies the review context and `yx-llm mr comment` / `mr review-comment` / `mr review` publish the result. If `yx-llm` is missing or fails, the plugin falls back to `yunxiao api` for context and comments. Set `submit_review_opinion = true` to submit `PASS` (no findings) or `NOT_PASS` (findings) through `yx-llm mr review`.
 
 ## Comments, inline findings, and Flow CI
 
