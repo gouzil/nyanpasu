@@ -91,6 +91,7 @@ def test_yx_llm_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[0] == ["yx-llm", "mr", "snapshot", "7", "--repo", "org/proj/repo", "--json"]
     assert calls[1][-2:] == ["--body", "summary"]
     assert "--patchset" in calls[2] and "head-ps" in calls[2]
+    assert calls[2][-2:] == ["--resolved", "false"]
     assert calls[3][-4:] == ["--opinion", "NOT_PASS", "--body", "needs work"]
 
 

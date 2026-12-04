@@ -69,6 +69,7 @@ class YxLlm:
         from_patchset: str,
         to_patchset: str,
         body: str,
+        resolved: bool = False,
     ) -> str:
         return self.run(
             [
@@ -89,6 +90,8 @@ class YxLlm:
                 to_patchset,
                 "--body",
                 body,
+                "--resolved",
+                "true" if resolved else "false",
             ]
         )
 
