@@ -47,7 +47,7 @@ base_branches = ["main"]
 pipeline_ids = [123456] # Optional Flow pipelines used for CI evidence.
 ```
 
-`repo_id` is the numeric Codeup repository ID. `local_path` must be a Git checkout that can fetch the configured remote; the service creates one worktree per merge request context and resets it to the reviewed head.
+`repo_id` is the numeric Codeup repository ID. With `poll_review_existing = false`, the first poll cycle records currently open merge requests as a baseline; merge requests created later are reviewed on first observation. Set it to `true` to review existing open merge requests during that first cycle. `local_path` must be a Git checkout that can fetch the configured remote; the service creates one worktree per merge request context and resets it to the reviewed head.
 
 ## Webhook
 

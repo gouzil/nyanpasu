@@ -180,3 +180,49 @@ async def test_poller_baselines_then_submits_comment_mentions(tmp_path: Path) ->
     await poller.run_cycle()
 
     assert [(item[0].comment_id, item[1]) for item in submitted] == [("c2", "mention")]
+
+
+class MultiClient(FakeClient):
+    def __init__(self, merge_requests: list[ChangeRequest]) -> None:
+        super().__init__(merge_requests[0])
+        self.merge_requests = merge_requests
+
+    async def list_open_change_requests(self, repo: Any) -> list[ChangeRequest]:
+        return self.merge_requests
+
+    async def get_change_request(self, repo: Any, iid: int) -> ChangeRequest:
+        return next(item for item in self.merge_requests if item.iid == iid)
+
+    async def list_patch_sets(self, repo: Any, iid: int) -> tuple[PatchSet, ...]:
+        change_request = await self.get_change_request(repo, iid)
+        return (
+            PatchSet(
+                commit_id=change_request.head_sha,
+                patch_set_id=f"ps-{iid}",
+                version_no=1,
+                item_type="MERGE_SOURCE",
+            ),
+        )
+
+
+@pytest.mark.anyio
+async def test_poller_reviews_mr_created_after_startup(tmp_path: Path) -> None:
+    first = make_mr("head-1")
+    second = make_mr("head-2").model_copy(update={"iid": 8, "repo": "org/proj/repo"})
+    client = MultiClient([first])
+    store = YunxiaoReviewerStore(tmp_path / "state.db")
+    submitted: list[ChangeRequest] = []
+
+    async def submit(change_request: ChangeRequest, source: str, delivery_id: str | None = None) -> dict[str, Any]:
+        submitted.append(change_request)
+        return {"accepted": True}
+
+    poller = YunxiaoPoller(make_config(tmp_path), cast("CodeupClient", client), store, submit)
+
+    await poller.run_cycle()
+    assert submitted == []
+
+    client.merge_requests.append(second)
+    await poller.run_cycle()
+
+    assert [item.iid for item in submitted] == [8]

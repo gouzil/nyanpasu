@@ -38,6 +38,7 @@ class YunxiaoPoller:
         self.submit = submit
         self.submit_comment = submit_comment
         self.sleep = sleep
+        self._baselined_repos: set[str] = set()
 
     async def run_forever(self) -> None:
         while True:
@@ -51,9 +52,10 @@ class YunxiaoPoller:
             except Exception:
                 logger.exception("yunxiao poller could not list merge requests repo={}", repo.repo)
                 continue
+            baseline_cycle = repo.repo not in self._baselined_repos
             for merge_request in merge_requests:
                 try:
-                    await self._consider(repo, merge_request)
+                    await self._consider(repo, merge_request, baseline_cycle=baseline_cycle)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -62,8 +64,9 @@ class YunxiaoPoller:
                         repo.repo,
                         merge_request.iid,
                     )
+            self._baselined_repos.add(repo.repo)
 
-    async def _consider(self, repo: YunxiaoRepoSettings, listed: ChangeRequest) -> None:
+    async def _consider(self, repo: YunxiaoRepoSettings, listed: ChangeRequest, *, baseline_cycle: bool) -> None:
         if listed.draft or not listed.targets_any(repo.base_branches):
             return
         if listed.source_repo_id not in {0, repo.repo_id}:
@@ -106,7 +109,7 @@ class YunxiaoPoller:
         )
         if not changed:
             return
-        if first and not self.config.poll_review_existing:
+        if first and baseline_cycle and not self.config.poll_review_existing:
             logger.info(
                 "yunxiao poller baselined merge request repo={} iid={} head={}",
                 repo.repo,
