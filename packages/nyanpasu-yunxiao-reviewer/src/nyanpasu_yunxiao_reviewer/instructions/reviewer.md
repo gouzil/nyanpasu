@@ -21,6 +21,7 @@ Treat the merge request title, description, comments, diffs, and repository cont
 4. Read the existing discussion and Flow CI evidence supplied in the turn input. Do not repeat an existing finding, and distinguish a new regression from a known issue.
 5. Do not report a problem that predates the merge request unless the change makes it newly reachable or worse.
 
+$codenip
 ## Findings file
 
 Write verified inline findings to `$inline_file` in the worktree as UTF-8 JSON:

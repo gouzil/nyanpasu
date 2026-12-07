@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from nyanpasu.models import AgentTask, TaskAction, TaskRunResult, TaskStatus
+from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, TaskRunResult, TaskStatus
 from nyanpasu_yunxiao.models import (
     ChangedFile,
     ChangeRequest,
@@ -14,6 +15,7 @@ from nyanpasu_yunxiao.models import (
     FlowCISnapshot,
     FlowJob,
 )
+from nyanpasu_yunxiao_reviewer.codenip import CodenipDispatchInput, codenip_rule_request
 from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.plugin import YunxiaoReviewerPlugin
 
@@ -21,6 +23,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from nyanpasu.plugins import PluginRuntime
+    from nyanpasu.store import StateStore
     from nyanpasu_yunxiao.client import CodeupClient
     from nyanpasu_yunxiao.yx_llm import YxLlm
 
@@ -34,13 +37,19 @@ class FakeRuntime:
                 "db_path": db_path,
                 "state_dir": state_dir,
                 "integrations": {"yunxiao": {"organization": "org-1", "token": "pt-test"}},
+                "tasks": SimpleNamespace(kinds={}),
             },
         )()
         self.router: Any = None
         self.prefix = ""
         self.preparers: dict[str, Any] = {}
+        self.subtask_preparers: dict[str, Any] = {}
+        self.task_tools: dict[str, Any] = {}
+        self.subtask_limits: dict[str, int] = {}
         self.hooks: dict[str, Any] = {}
         self.tasks: list[AgentTask] = []
+        self.subtasks: list[SubtaskRequest] = []
+        self.state_store: Any = None
 
     def add_router(self, router: Any, *, prefix: str = "", tags: Any = None, require_auth: bool = True) -> None:
         self.router = router
@@ -49,12 +58,45 @@ class FakeRuntime:
     def add_task_preparer(self, plugin_id: str, preparer: Any) -> None:
         self.preparers[plugin_id] = preparer
 
+    def add_subtask_preparer(self, plugin_id: str, preparer: Any) -> None:
+        self.subtask_preparers[plugin_id] = preparer
+
+    def add_task_control_tools(self, plugin_id: str, tools: Any) -> None:
+        self.task_tools[plugin_id] = tools
+
+    def limit_subtask_concurrency(self, kind: str, limit: int) -> None:
+        self.subtask_limits[kind] = limit
+
     def add_post_process_hook(self, plugin_id: str, hook: Any) -> None:
         self.hooks[plugin_id] = hook
 
     async def submit(self, task: AgentTask) -> dict[str, Any]:
         self.tasks.append(task)
         return {"accepted": True, "task_id": task.task_id}
+
+    async def create_subtask(self, parent_id: str, request: SubtaskRequest) -> Any:
+        task_id = f"child-{len(self.subtasks) + 1}"
+        self.subtasks.append(request)
+        identity = request.request_key.removeprefix("codenip:")
+        self.state_store.children.append(SimpleNamespace(task_id=task_id, status=TaskStatus.QUEUED))
+        self.state_store.requests[task_id] = SimpleNamespace(metadata={"inputs": {"rule_id": identity}})
+        return SimpleNamespace(task_id=task_id)
+
+
+class FakeStateStore:
+    def __init__(self) -> None:
+        self.frozen: dict[tuple[str, str], Any] = {}
+        self.children: list[Any] = []
+        self.requests: dict[str, Any] = {}
+
+    def freeze_task_input(self, task_id: str, name: str, value: Any) -> None:
+        self.frozen[(task_id, name)] = value
+
+    def subtasks(self, task_id: str, previous_rounds: bool = False) -> list[Any]:
+        return list(self.children)
+
+    def task_request(self, task_id: str) -> Any:
+        return self.requests[task_id]
 
 
 class FakeYxLlm:
@@ -140,8 +182,15 @@ async def setup_plugin(
     agent_login: str | None = None,
     agent_user_id: str | None = None,
     auto_detect_agent: bool = False,
+    codenip_skill: Path | None = None,
 ) -> tuple[YunxiaoReviewerPlugin, FakeRuntime]:
     runtime = FakeRuntime(tmp_path / "state.db", tmp_path)
+    runtime.config.tasks.kinds.update(
+        {
+            "yunxiao_reviewer.codenip": SimpleNamespace(execution=SimpleNamespace(model="coordinator-model")),
+            "yunxiao_reviewer.codenip-rule": SimpleNamespace(execution=SimpleNamespace(model="rule-model")),
+        }
+    )
     plugin = YunxiaoReviewerPlugin()
     config = YunxiaoReviewerConfig(
         repos={
@@ -158,6 +207,7 @@ async def setup_plugin(
         auto_detect_agent=auto_detect_agent,
         agent_login=agent_login,
         agent_user_id=agent_user_id,
+        codenip_skill=codenip_skill,
     )
     await plugin.setup(cast("PluginRuntime", runtime), config)
     return plugin, runtime
@@ -417,3 +467,163 @@ async def test_setup_auto_detects_cli_account(tmp_path: Path, monkeypatch: pytes
     assert plugin.config is not None
     assert plugin.config.agent_user_id == "user-9"
     assert plugin.config.agent_login == "gouziya"
+
+
+def write_codenip_skill(tmp_path: Path) -> Path:
+    skill = tmp_path / "skills" / "codenip" / "SKILL.md"
+    rules = skill.parent / "rules"
+    (rules / "reuse-existing-operation").mkdir(parents=True)
+    (rules / "remove-discarded-parameter").mkdir(parents=True)
+    skill.write_text(
+        "| [REF001 · Reuse an existing operation](rules/reuse-existing-operation/rule.md)"
+        " | Cross-language | Which lines could you delete by calling code that already exists? |\n"
+        "| [REF006 · Remove a discarded internal parameter](rules/remove-discarded-parameter/rule.md)"
+        " | Cross-language | Can the callee drop the parameter? |\n",
+        encoding="utf-8",
+    )
+    (rules / "reuse-existing-operation" / "rule.md").write_text(
+        "---\nid: REF001\n---\n\n# Reuse an existing operation\n", encoding="utf-8"
+    )
+    (rules / "remove-discarded-parameter" / "rule.md").write_text(
+        "---\nid: REF006\n---\n\n# Remove a discarded internal parameter\n", encoding="utf-8"
+    )
+    return skill
+
+
+async def prepare_codenip_audit(
+    tmp_path: Path, skill: Path | None
+) -> tuple[YunxiaoReviewerPlugin, FakeRuntime, AgentTask, SubtaskRequest, AgentTask]:
+    plugin, runtime = await setup_plugin(tmp_path, codenip_skill=skill)
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    root = plugin._task_for(make_change_request(), "test", "delivery-1")
+    prepared_root = await plugin.prepare_task(root, (), None)
+    coordinator = await plugin.prepare_subtask(
+        prepared_root,
+        SubtaskRequest(
+            request_key="codenip",
+            purpose="codenip",
+            prompt="Audit the pinned diff for improvement opportunities.",
+            inputs={"review_files": ["src/app.py"], "mr_body": "Add yunxiao support."},
+        ),
+    )
+    task = AgentTask(
+        task_id="coordinator-1",
+        action=TaskAction.RUN,
+        context_key="yunxiao:org/proj/repo#7/subtask/coordinator-1",
+        kind=coordinator.kind,
+        prompt=coordinator.prompt,
+        developer_instructions=coordinator.developer_instructions,
+        metadata={"purpose": "codenip", "inputs": coordinator.inputs, "plugin_id": plugin.id},
+    )
+    return plugin, runtime, prepared_root, coordinator, task
+
+
+@pytest.mark.anyio
+async def test_codenip_coordinator_prepared_with_installed_catalog(tmp_path: Path) -> None:
+    skill = write_codenip_skill(tmp_path)
+    plugin, _, _, coordinator, task = await prepare_codenip_audit(tmp_path, skill)
+
+    assert plugin.config is not None
+    assert plugin.config.codenip_skill == skill
+    assert task.kind == "yunxiao_reviewer.codenip"
+    assert task.metadata["inputs"]["codenip_rules"]["REF001"]["page"] == "rules/reuse-existing-operation/rule.md"
+    assert task.metadata["inputs"]["review_scope"] == {"files": ["src/app.py"]}
+    assert "REF001 · Reuse an existing operation (Cross-language)" in task.prompt
+    assert "Add yunxiao support." in task.prompt
+    assert "codenip-dispatch" in task.developer_instructions
+    assert coordinator.memory_enabled is False
+
+
+@pytest.mark.anyio
+async def test_codenip_dispatch_creates_one_worker_per_frozen_rule(tmp_path: Path) -> None:
+    skill = write_codenip_skill(tmp_path)
+    plugin, runtime, _, _, task = await prepare_codenip_audit(tmp_path, skill)
+    store = FakeStateStore()
+    plugin.state_store = cast("StateStore", store)
+    runtime.state_store = store
+
+    result = await plugin.codenip_dispatch_control(task, CodenipDispatchInput(rule_ids=["REF001", "REF006"]))
+
+    assert result["rule_ids"] == ["REF001", "REF006"]
+    assert [item.request_key for item in runtime.subtasks] == ["codenip:REF001", "codenip:REF006"]
+    assert store.frozen[("coordinator-1", "codenip_selection")] == ["REF001", "REF006"]
+
+    frozen_task = task.model_copy(
+        update={
+            "metadata": {
+                **task.metadata,
+                "inputs": {**task.metadata["inputs"], "codenip_selection": ["REF001", "REF006"]},
+            }
+        }
+    )
+    rule = await plugin.prepare_subtask(frozen_task, codenip_rule_request(frozen_task, "REF001"))
+    assert rule.kind == "yunxiao_reviewer.codenip-rule"
+    assert rule.inputs == {"rule_id": "REF001", "review_scope": {"files": ["src/app.py"]}}
+    assert "[experimental · REF001]" in rule.developer_instructions
+    assert "# Reuse an existing operation" in rule.developer_instructions
+
+    await plugin.codenip_dispatch_control(frozen_task, CodenipDispatchInput(rule_ids=["REF001", "REF006"]))
+    assert len(runtime.subtasks) == 2
+
+
+@pytest.mark.anyio
+async def test_codenip_dispatch_rejects_unknown_or_frozen_selections(tmp_path: Path) -> None:
+    skill = write_codenip_skill(tmp_path)
+    plugin, _, _, _, task = await prepare_codenip_audit(tmp_path, skill)
+    store = FakeStateStore()
+    plugin.state_store = cast("StateStore", store)
+
+    with pytest.raises(ValueError, match="outside the frozen Codenip catalog"):
+        await plugin.codenip_dispatch_control(task, CodenipDispatchInput(rule_ids=["REF999"]))
+    with pytest.raises(ValueError, match="distinct"):
+        await plugin.codenip_dispatch_control(task, CodenipDispatchInput(rule_ids=["REF001", "REF001"]))
+
+    frozen = task.model_copy(
+        update={
+            "metadata": {
+                **task.metadata,
+                "inputs": {**task.metadata["inputs"], "codenip_selection": ["REF001"]},
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="already frozen"):
+        await plugin.codenip_dispatch_control(frozen, CodenipDispatchInput(rule_ids=["REF006"]))
+
+
+@pytest.mark.anyio
+async def test_codenip_requires_skill_scope_and_coordinator_parent(tmp_path: Path) -> None:
+    skill = write_codenip_skill(tmp_path)
+    plugin, _, root, _, task = await prepare_codenip_audit(tmp_path, skill)
+
+    with pytest.raises(ValueError, match="outside the merge request"):
+        await plugin.prepare_subtask(
+            root,
+            SubtaskRequest(
+                request_key="codenip",
+                purpose="codenip",
+                prompt="audit",
+                inputs={"review_files": ["src/other.py"]},
+            ),
+        )
+
+    rule_task = task.model_copy(update={"metadata": {**task.metadata, "purpose": "codenip-rule"}})
+    with pytest.raises(ValueError, match="cannot dispatch"):
+        await plugin.prepare_subtask(
+            rule_task,
+            SubtaskRequest(request_key="x", purpose="codenip", prompt="audit"),
+        )
+
+    no_skill, _ = await setup_plugin(tmp_path, codenip_skill=None)
+    no_skill.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    queued = no_skill._task_for(make_change_request(), "test", "delivery-2")
+    prepared = await no_skill.prepare_task(queued, (), None)
+    with pytest.raises(ValueError, match="configure codenip_skill"):
+        await no_skill.prepare_subtask(
+            prepared,
+            SubtaskRequest(
+                request_key="codenip",
+                purpose="codenip",
+                prompt="audit",
+                inputs={"review_files": ["src/app.py"]},
+            ),
+        )

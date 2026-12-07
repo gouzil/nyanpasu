@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from nyanpasu.instruction_docs import InstructionDocumentSettings
@@ -36,6 +38,14 @@ class YunxiaoReviewerConfig(YunxiaoReviewerModel):
     yx_llm_bin: str | None = "yx-llm"
     yx_llm_timeout_seconds: float = Field(default=120, gt=0)
     submit_review_opinion: bool = False
+    codenip_skill: Path | None = None
+
+    @field_validator("codenip_skill")
+    @classmethod
+    def _absolute_codenip_path(cls, value: Path | None) -> Path | None:
+        if value is not None and not value.is_absolute():
+            raise ValueError("codenip_skill must be an absolute path to the installed SKILL.md")
+        return value
 
     @field_validator("repos", mode="after")
     @classmethod

@@ -30,6 +30,20 @@ def build_review_instructions(config: YunxiaoReviewerConfig, mr: ChangeRequest) 
         review_language=config.review_language,
         publication_mode=publication_mode(config),
         inline_file=INLINE_FINDINGS_FILE,
+        codenip=codenip_instructions(config),
+    )
+
+
+def codenip_instructions(config: YunxiaoReviewerConfig) -> str:
+    if config.codenip_skill is None:
+        return ""
+    return (
+        "\n## Codenip improvement audit\n\n"
+        "The service installed the Codenip rule catalog. When the pinned diff has changed files, create one managed "
+        "subtask with `purpose: codenip`, `inputs.review_files` set to the changed files to audit, and "
+        "`inputs.mr_body` set to the merge request description when it is available. The coordinator selects up to "
+        "eight applicable rules and dispatches one worker per rule. Verify its advice before publishing and mark "
+        "supported suggestions `[experimental · RULE_ID]`. A Codenip gap does not block ordinary review coverage.\n"
     )
 
 

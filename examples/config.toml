@@ -220,6 +220,19 @@ cli_bin = "yunxiao"
 [tasks.kinds."yunxiao_reviewer.review".execution]
 backend = "codex"
 
+# Experimental Codenip improvement audit. Install the skill, point codenip_skill at
+# its SKILL.md, and give both kinds explicit models. The coordinator selects up to
+# eight rules per pinned diff; one worker per selected rule decides applicability.
+[tasks.kinds."yunxiao_reviewer.codenip".execution]
+backend = "codex"
+model = "gpt-6.2-sol"
+reasoning = "medium"
+
+[tasks.kinds."yunxiao_reviewer.codenip-rule".execution]
+backend = "codex"
+model = "gpt-6-luna"
+reasoning = "xhigh"
+
 [plugins.settings.yunxiao_reviewer]
 agent_name = "Nyanpasu"
 # Optional; auto-detected from the logged-in `yunxiao` account.
@@ -240,6 +253,7 @@ ci_log_jobs = 3
 yx_llm_bin = "yx-llm"
 yx_llm_timeout_seconds = 120
 submit_review_opinion = false
+# codenip_skill = "/absolute/path/to/skills/codenip/SKILL.md"
 
 [plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo"]
 repo_id = 1234567

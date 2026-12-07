@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import APIRouter, Header, HTTPException, Request
 from loguru import logger
 
-from nyanpasu.models import AgentTask, TaskAction, TaskStatus
+from nyanpasu.control_tools import ToolSpec
+from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, TaskStatus
+from nyanpasu.store import StateStore
 from nyanpasu_yunxiao.cli import YunxiaoCli
 from nyanpasu_yunxiao.client import CodeupClient
 from nyanpasu_yunxiao.errors import YunxiaoApiError, YunxiaoCliError
@@ -23,6 +25,14 @@ from nyanpasu_yunxiao.models import (
 )
 from nyanpasu_yunxiao.workspace import change_request_workspace_ref
 from nyanpasu_yunxiao.yx_llm import YxLlm
+from nyanpasu_yunxiao_reviewer.codenip import (
+    CODENIP_PURPOSES,
+    CODENIP_RULE_CONCURRENCY,
+    KIND_PREFIX,
+    CodenipDispatchInput,
+    codenip_rule_request,
+    prepare_codenip,
+)
 from nyanpasu_yunxiao_reviewer.events import (
     ReviewAction,
     ReviewEvent,
@@ -64,6 +74,7 @@ class YunxiaoReviewerPlugin:
         self.client: CodeupClient | None = None
         self.yx_llm: YxLlm | None = None
         self.store: YunxiaoReviewerStore | None = None
+        self.state_store: StateStore | None = None
         self.poller_task: asyncio.Task[None] | None = None
 
     async def setup(self, runtime: PluginRuntime, config: BaseModel | dict[str, Any]) -> None:
@@ -101,6 +112,7 @@ class YunxiaoReviewerPlugin:
             else None
         )
         self.store = YunxiaoReviewerStore(runtime.config.db_path)
+        self.state_store = StateStore(runtime.config.db_path)
         runtime.add_router(
             self._router(),
             prefix="/plugins/yunxiao-reviewer",
@@ -108,6 +120,9 @@ class YunxiaoReviewerPlugin:
             require_auth=not bool(config.webhook_secret),
         )
         runtime.add_task_preparer(self.id, self.prepare_task)
+        runtime.add_subtask_preparer(self.id, self.prepare_subtask)
+        runtime.add_task_control_tools(self.id, self.task_control_tools())
+        runtime.limit_subtask_concurrency(f"{KIND_PREFIX}.codenip-rule", CODENIP_RULE_CONCURRENCY)
         runtime.add_post_process_hook(self.id, self.post_process)
         if config.poll_enabled:
             poller = YunxiaoPoller(
@@ -370,6 +385,111 @@ class YunxiaoReviewerPlugin:
                 "metadata": {**task.metadata, "change_request": live.model_dump(mode="json")},
             }
         )
+
+    async def prepare_subtask(self, parent: AgentTask, request: SubtaskRequest) -> SubtaskRequest:
+        assert self.config is not None
+        assert self.runtime is not None
+        parent_purpose = parent.metadata.get("purpose")
+        if parent_purpose == "codenip-rule":
+            raise ValueError("Codenip rule workers cannot dispatch subtasks")
+        if request.purpose not in CODENIP_PURPOSES:
+            raise ValueError("the Yunxiao reviewer only dispatches Codenip subtasks")
+        if request.developer_instructions.strip():
+            raise ValueError(
+                "reviewer child roles are supplied by the plugin; omit developer_instructions "
+                "and put task-specific constraints in the prompt"
+            )
+        if request.revision not in {None, parent.workspace.revision if parent.workspace else None}:
+            raise ValueError("Codenip subtasks must use the pinned merge request head")
+        if parent_purpose == "codenip":
+            if request.purpose != "codenip-rule":
+                raise ValueError("the Codenip coordinator only dispatches Codenip rule workers")
+            inputs = parent.metadata["inputs"]
+            selection = inputs.get("codenip_selection", inputs["codenip_rules"])
+            identity = request.request_key.removeprefix("codenip:")
+            if selection is None or identity not in selection or request != codenip_rule_request(parent, identity):
+                raise ValueError("use codenip-dispatch to admit the frozen Codenip rule assignments")
+            files = request.inputs["review_files"]
+        else:
+            if request.purpose != "codenip":
+                raise ValueError("Codenip coordination must be requested by the root reviewer")
+            files = self._review_files(parent, request.inputs.get("review_files"))
+            request = request.model_copy(
+                update={"inputs": {key: value for key, value in request.inputs.items() if key != "review_files"}}
+            )
+        prepared = await asyncio.to_thread(
+            prepare_codenip, self.runtime.config, self.config.codenip_skill, parent, request
+        )
+        return prepared.model_copy(
+            update={
+                "prompt": prepared.prompt
+                + "\n\nPinned review assignment (JSON data):\n"
+                + json.dumps({"review_files": files}, ensure_ascii=False),
+                "inputs": {**prepared.inputs, "review_scope": {"files": files}},
+            }
+        )
+
+    def _review_files(self, parent: AgentTask, files: object) -> list[str]:
+        if not isinstance(files, list) or not files or not all(isinstance(path, str) and path for path in files):
+            raise ValueError("inputs.review_files must list the changed files owned by this audit")
+        if len(files) != len(set(files)):
+            raise ValueError("inputs.review_files must contain unique changed files")
+        change_request = ChangeRequest.model_validate(parent.metadata["change_request"])
+        allowed = {item.path for item in change_request.changed_files}
+        if outside := sorted(set(files) - allowed):
+            raise ValueError("Codenip review files are outside the merge request: " + ", ".join(outside))
+        return files
+
+    def task_control_tools(self) -> tuple[ToolSpec[Any], ...]:
+        return (
+            ToolSpec(
+                "codenip-dispatch",
+                "Codenip coordinator: freeze and queue the selected rule_ids. Omit rule_ids to retry a frozen "
+                "selection. Await the returned active_task_ids when present.",
+                CodenipDispatchInput,
+                self.codenip_dispatch_control,
+                lambda task: (
+                    task.kind == f"{KIND_PREFIX}.codenip" and bool(task.metadata.get("inputs", {}).get("codenip_rules"))
+                ),
+            ),
+        )
+
+    async def codenip_dispatch_control(self, task: AgentTask, request: CodenipDispatchInput) -> dict[str, Any]:
+        assert self.runtime is not None
+        assert self.state_store is not None
+        store = self.state_store
+        inputs = task.metadata["inputs"]
+        catalog = inputs["codenip_rules"]
+        selection = inputs.get("codenip_selection", sorted(catalog))
+        if request.rule_ids is not None:
+            requested = sorted(set(request.rule_ids))
+            if len(requested) != len(request.rule_ids):
+                raise ValueError("rule_ids must be distinct")
+            if unknown := sorted(set(requested) - catalog.keys()):
+                raise ValueError(f"rule_ids are outside the frozen Codenip catalog: {', '.join(unknown)}")
+            if selection is None:
+                await asyncio.to_thread(store.freeze_task_input, task.task_id, "codenip_selection", requested)
+                selection = requested
+            elif selection != requested:
+                raise ValueError("the Codenip rule selection is already frozen")
+        if selection is None:
+            raise ValueError("rule_ids are required to select Codenip rules")
+
+        def queued_rules() -> set[str]:
+            return {
+                store.task_request(child.task_id).metadata["inputs"]["rule_id"]
+                for child in store.subtasks(task.task_id, previous_rounds=True)
+            }
+
+        for identity in sorted(set(selection) - await asyncio.to_thread(queued_rules)):
+            await self.runtime.create_subtask(task.task_id, codenip_rule_request(task, identity))
+        workers = await asyncio.to_thread(store.subtasks, task.task_id)
+        active = [
+            child.task_id
+            for child in workers
+            if child.status in {TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.WAITING}
+        ]
+        return {"rule_ids": selection, "total": len(selection), "remaining": 0, "active_task_ids": active}
 
     def _ineligible(self, change_request: ChangeRequest, settings: YunxiaoRepoSettings) -> str | None:
         if not change_request.is_open:

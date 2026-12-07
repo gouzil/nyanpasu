@@ -49,6 +49,27 @@ pipeline_ids = [123456] # Optional Flow pipelines used for CI evidence.
 
 `repo_id` is the numeric Codeup repository ID. With `poll_review_existing = false`, the first poll cycle records currently open merge requests as a baseline; merge requests created later are reviewed on first observation. Set it to `true` to review existing open merge requests during that first cycle. `local_path` must be a Git checkout that can fetch the configured remote; the service creates one worktree per merge request context and resets it to the reviewed head.
 
+## Codenip
+
+The optional experimental Codenip audit runs as two managed task kinds. Install the skill, point `codenip_skill` at its `SKILL.md`, and configure both kinds with explicit models:
+
+```toml
+[tasks.kinds."yunxiao_reviewer.codenip".execution]
+backend = "codex"
+model = "gpt-6.2-sol"
+reasoning = "medium"
+
+[tasks.kinds."yunxiao_reviewer.codenip-rule".execution]
+backend = "codex"
+model = "gpt-6-luna"
+reasoning = "xhigh"
+
+[plugins.settings.yunxiao_reviewer]
+codenip_skill = "/absolute/path/to/skills/codenip/SKILL.md"
+```
+
+When the setting is present, the reviewer instructions ask the root reviewer to dispatch one `purpose: codenip` coordinator per reviewed diff with `inputs.review_files` and `inputs.mr_body`. The coordinator selects up to eight rules from the installed index and calls `codenip-dispatch`; each selected rule becomes one `yunxiao_reviewer.codenip-rule` worker that decides applicability and returns findings, clean, or incomplete. The root reviewer verifies the aggregate and publishes supported advice with an `[experimental · RULE_ID]` marker. A Codenip gap does not block ordinary review coverage.
+
 ## Webhook
 
 Configure a Codeup repository webhook for merge request events:

@@ -1,6 +1,6 @@
 # Codenip
 
-[Codenip](https://github.com/ShigureLab/codenip) is an optional experimental GitHub reviewer skill. For each pinned diff, a Sol coordinator selects up to eight relevant rules from the installed catalog. One Luna worker per selected rule decides applicability and returns its verdict. The service freezes each selection and runs up to 32 rule workers across all reviews, starting the next queued worker as soon as a slot opens.
+[Codenip](https://github.com/ShigureLab/codenip) is an optional experimental reviewer skill for the GitHub and Yunxiao reviewers. For each pinned diff, a Sol coordinator selects up to eight relevant rules from the installed catalog. One Luna worker per selected rule decides applicability and returns its verdict. The service freezes each selection and runs up to 32 rule workers across all reviews, starting the next queued worker as soon as a slot opens.
 
 ## Install and enable
 
@@ -34,5 +34,7 @@ backend = "codex"
 model = "gpt-6-luna"
 reasoning = "xhigh"
 ```
+
+The Yunxiao reviewer uses the same skill and rules with `yunxiao_reviewer.codenip` and `yunxiao_reviewer.codenip-rule` kinds, and reads the merge request description from `inputs.mr_body`. See the [reviewer configuration](../packages/nyanpasu-yunxiao-reviewer/README.md#codenip).
 
 After restarting the service, a code review with an applicable rule can dispatch a managed `codenip` child. Its `codenip-rule` children each record a model and rule ID. The root reviewer verifies the aggregate result and prefixes supported advice with an experimental marker and the actual rule ID, for example `[experimental · REF001]`.
