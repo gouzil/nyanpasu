@@ -226,3 +226,36 @@ async def test_poller_reviews_mr_created_after_startup(tmp_path: Path) -> None:
     await poller.run_cycle()
 
     assert [item.iid for item in submitted] == [8]
+
+
+class EmptyOpenClient(FakeClient):
+    async def list_open_change_requests(self, repo: Any) -> list[ChangeRequest]:
+        return []
+
+
+@pytest.mark.anyio
+async def test_poller_cleans_up_a_merge_request_that_disappeared(tmp_path: Path) -> None:
+    client = EmptyOpenClient(make_mr("head-1"))
+    store = YunxiaoReviewerStore(tmp_path / "state.db")
+    store.observe(repo="org/proj/repo", iid=7, head_sha="head-1", updated_at="2026-01-01T00:00:00Z")
+    cleaned: list[int] = []
+
+    async def submit(change_request: ChangeRequest, source: str, delivery_id: str | None = None) -> dict[str, Any]:
+        return {"accepted": True}
+
+    async def submit_cleanup(repo: Any, iid: int) -> dict[str, Any]:
+        cleaned.append(iid)
+        return {"accepted": True}
+
+    poller = YunxiaoPoller(
+        make_config(tmp_path),
+        cast("CodeupClient", client),
+        store,
+        submit,
+        submit_cleanup=submit_cleanup,
+    )
+
+    await poller.run_cycle()
+
+    assert cleaned == [7]
+    assert store.heads("org/proj/repo") == []

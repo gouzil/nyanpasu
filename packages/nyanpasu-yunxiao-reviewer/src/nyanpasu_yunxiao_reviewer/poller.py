@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 Submit = Callable[[ChangeRequest, str, str | None], Awaitable[dict]]
 SubmitComment = Callable[[ChangeRequest, ChangeRequestComment, str, str], Awaitable[dict]]
+SubmitCleanup = Callable[[YunxiaoRepoSettings, int], Awaitable[dict]]
 
 
 class YunxiaoPoller:
@@ -30,6 +31,7 @@ class YunxiaoPoller:
         submit: Submit,
         *,
         submit_comment: SubmitComment | None = None,
+        submit_cleanup: SubmitCleanup | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.config = config
@@ -37,6 +39,7 @@ class YunxiaoPoller:
         self.store = store
         self.submit = submit
         self.submit_comment = submit_comment
+        self.submit_cleanup = submit_cleanup
         self.sleep = sleep
         self._baselined_repos: set[str] = set()
 
@@ -65,6 +68,23 @@ class YunxiaoPoller:
                         merge_request.iid,
                     )
             self._baselined_repos.add(repo.repo)
+            await self._cleanup_closed(repo, {merge_request.iid for merge_request in merge_requests})
+
+    async def _cleanup_closed(self, repo: YunxiaoRepoSettings, open_iids: set[int]) -> None:
+        if self.submit_cleanup is None:
+            return
+        for iid, _head_sha in await asyncio.to_thread(self.store.heads, repo.repo):
+            if iid in open_iids:
+                continue
+            try:
+                await self.submit_cleanup(repo, iid)
+            except Exception:
+                logger.exception(
+                    "yunxiao poller could not clean up closed merge request repo={} iid={}", repo.repo, iid
+                )
+                continue
+            await asyncio.to_thread(self.store.forget, repo=repo.repo, iid=iid)
+            logger.info("yunxiao poller cleaned up closed merge request repo={} iid={}", repo.repo, iid)
 
     async def _consider(self, repo: YunxiaoRepoSettings, listed: ChangeRequest, *, baseline_cycle: bool) -> None:
         if listed.draft or not listed.targets_any(repo.base_branches):

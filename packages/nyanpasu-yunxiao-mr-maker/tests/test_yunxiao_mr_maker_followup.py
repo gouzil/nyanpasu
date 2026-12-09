@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from nyanpasu.models import TaskAction
 from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, FlowCISnapshot, FlowJob
 from nyanpasu_yunxiao_mr_maker.followup import YunxiaoMrMakerFollowUpPoller
 from nyanpasu_yunxiao_mr_maker.models import ManagedMergeRequest, YunxiaoMrMakerConfig
@@ -123,13 +124,15 @@ async def test_follow_up_poller_baselines_then_submits_on_change(tmp_path: Path)
 
 
 @pytest.mark.anyio
-async def test_follow_up_poller_archives_closed_mr(tmp_path: Path) -> None:
+async def test_follow_up_poller_cleans_closed_mr(tmp_path: Path) -> None:
     store = YunxiaoMrMakerStore(tmp_path / "state.db")
     store.upsert_managed(managed())
     client = FakeClient(make_mr("head-1", state="merged"))
+    submitted: list[AgentTask] = []
 
     async def submit(task: AgentTask) -> dict[str, Any]:
-        raise AssertionError("closed merge requests must not submit follow-up work")
+        submitted.append(task)
+        return {"accepted": True}
 
     poller = YunxiaoMrMakerFollowUpPoller(
         config(tmp_path), store=store, client=cast("CodeupClient", client), submit=submit
@@ -137,6 +140,11 @@ async def test_follow_up_poller_archives_closed_mr(tmp_path: Path) -> None:
 
     await poller.run_once()
 
+    assert len(submitted) == 1
+    assert submitted[0].action is TaskAction.CLEANUP
+    assert submitted[0].context_key == "ctx-1"
+    assert submitted[0].workspace is not None
+    assert submitted[0].workspace.ref == "refs/heads/nyanpasu/branch"
     record = store.get_managed("task-1")
     assert record is not None and record.active is False
 

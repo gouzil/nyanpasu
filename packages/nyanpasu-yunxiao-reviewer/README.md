@@ -93,6 +93,10 @@ yunxiao auth login
 
 For LLM-oriented MR context and review publication, install [`yx-llm`](https://github.com/gouzil/yunxiao-llm) and set `yx_llm_bin`. When available, `yx-llm mr view` supplies the review context and `yx-llm mr comment` / `mr review-comment` / `mr review` publish the result. If `yx-llm` is missing or fails, the plugin falls back to `yunxiao api` for context and comments. Set `submit_review_opinion = true` to submit `PASS` (no findings) or `NOT_PASS` (findings) through `yx-llm mr review`.
 
+## Workspace cleanup
+
+When a merge request is merged or closed, the reviewer submits a `TaskAction.CLEANUP` task for the same context. The core service archives the session, removes the worktree, and closes the context. Polling detects a previously observed merge request disappearing from the open list; `Merge Request Hook` close/merge deliveries also trigger cleanup.
+
 ## Mentions and review commands
 
 By default the reviewer asks `yunxiao auth status --json user` for the service account's username and user ID, so `@your-account` is recognized without extra config. Set `agent_login` / `agent_user_id` explicitly to override it, or set `auto_detect_agent = false` to require explicit values. `agent_name` is only the reviewer persona used in prompts; it is not the Codeup account name.

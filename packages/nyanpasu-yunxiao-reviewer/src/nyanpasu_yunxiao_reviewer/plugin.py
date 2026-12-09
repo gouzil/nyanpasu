@@ -10,7 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from loguru import logger
 
 from nyanpasu.control_tools import ToolSpec
-from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, TaskStatus
+from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, TaskStatus, WorkspaceRef
 from nyanpasu.store import StateStore
 from nyanpasu_yunxiao.cli import YunxiaoCli
 from nyanpasu_yunxiao.client import CodeupClient
@@ -131,6 +131,7 @@ class YunxiaoReviewerPlugin:
                 self.store,
                 self.submit_change_request,
                 submit_comment=self.submit_comment,
+                submit_cleanup=self.submit_cleanup,
             )
             self.poller_task = asyncio.create_task(poller.run_forever())
             logger.info(
@@ -183,7 +184,7 @@ class YunxiaoReviewerPlugin:
                 agent_login=self.config.agent_login,
                 agent_user_id=self.config.agent_user_id,
             )
-            if event.action is not ReviewAction.REVIEW:
+            if event.action not in {ReviewAction.REVIEW, ReviewAction.CLEANUP}:
                 logger.info("yunxiao review admission declined delivery_id={} reason={}", delivery_id, event.reason)
                 return {"accepted": False, "delivery_id": delivery_id, "reason": event.reason}
             return await self.dispatch_event(event)
@@ -199,6 +200,8 @@ class YunxiaoReviewerPlugin:
         settings = self.config.repos.get(change_request.repo)
         if settings is None:
             raise HTTPException(status_code=400, detail=f"repository is not configured: {change_request.repo}")
+        if event.action is ReviewAction.CLEANUP:
+            return await self.submit_cleanup(settings, change_request.iid)
         try:
             live = await self.client.load_change_request(settings, change_request.iid)
         except (YunxiaoApiError, YunxiaoCliError) as exc:
@@ -229,6 +232,22 @@ class YunxiaoReviewerPlugin:
             logger.info("yunxiao review admission declined {} reason={}", live.key, reason)
             return {"accepted": False, "delivery_id": event.delivery_id, "reason": reason}
         return await self.submit_event(live, event)
+
+    async def submit_cleanup(self, settings: YunxiaoRepoSettings, iid: int) -> dict[str, Any]:
+        assert self.runtime is not None
+        context_key = f"yunxiao:{settings.repo}#{iid}"
+        dedupe_key = f"{context_key}:cleanup"
+        task = AgentTask(
+            task_id="yunxiao-" + hashlib.sha256(dedupe_key.encode()).hexdigest()[:24],
+            action=TaskAction.CLEANUP,
+            kind=REVIEW_KIND,
+            context_key=context_key,
+            prompt=f"Yunxiao merge request !{iid} in {settings.repo} is closed or merged. Clean up local agent state.",
+            dedupe_key=dedupe_key,
+            workspace=WorkspaceRef(key=settings.repo, local_path=settings.local_path, remote=settings.git_remote),
+            metadata={"plugin_id": self.id, "cleanup": True},
+        )
+        return await self.runtime.submit(task)
 
     async def submit_event(self, change_request: ChangeRequest, event: ReviewEvent) -> dict[str, Any]:
         assert self.runtime is not None
@@ -507,7 +526,7 @@ class YunxiaoReviewerPlugin:
     async def post_process(self, task: AgentTask, result: TaskRunResult) -> None:
         if self.config is None or self.client is None or self.store is None:
             raise RuntimeError("yunxiao reviewer plugin is not initialized")
-        if task.kind != REVIEW_KIND or result.status != TaskStatus.COMPLETED:
+        if task.action is not TaskAction.RUN or task.kind != REVIEW_KIND or result.status != TaskStatus.COMPLETED:
             return
         if not self.config.can_publish:
             logger.info("yunxiao reviewer publication disabled task_id={}", task.task_id)

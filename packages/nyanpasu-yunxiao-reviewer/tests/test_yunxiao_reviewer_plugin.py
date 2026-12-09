@@ -627,3 +627,49 @@ async def test_codenip_requires_skill_scope_and_coordinator_parent(tmp_path: Pat
                 inputs={"review_files": ["src/app.py"]},
             ),
         )
+
+
+@pytest.mark.anyio
+async def test_cleanup_task_removes_the_merge_request_worktree(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path)
+    assert plugin.config is not None
+    settings = plugin.config.repos["org/proj/repo"]
+
+    result = await plugin.submit_cleanup(settings, 7)
+
+    assert result["accepted"] is True
+    task = runtime.tasks[0]
+    assert task.action is TaskAction.CLEANUP
+    assert task.context_key == "yunxiao:org/proj/repo#7"
+    assert task.workspace is not None
+    assert task.workspace.local_path == tmp_path / "repo"
+    assert task.metadata["cleanup"] is True
+
+
+@pytest.mark.anyio
+async def test_closed_webhook_submits_cleanup_without_refreshing(tmp_path: Path) -> None:
+    plugin, runtime = await setup_plugin(tmp_path)
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    app = FastAPI()
+    app.include_router(runtime.router, prefix=runtime.prefix)
+    transport = httpx.ASGITransport(app=app)
+    payload = {
+        "object_kind": "merge_request",
+        "object_attributes": {
+            "iid": 7,
+            "state": "closed",
+            "action": "close",
+            "source_branch": "feat/yunxiao",
+            "target_branch": "main",
+            "source_project_id": 42,
+            "target_project_id": 42,
+        },
+    }
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/plugins/yunxiao-reviewer/webhook", json=payload, headers={"Codeup-Event": "Merge Request Hook"}
+        )
+
+    assert response.status_code == 202
+    assert response.json()["accepted"] is True
+    assert runtime.tasks[0].action is TaskAction.CLEANUP

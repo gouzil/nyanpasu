@@ -77,6 +77,17 @@ class YunxiaoMrMakerFollowUpPoller:
                 )
                 continue
             if not mr.is_open:
+                cleanup = build_cleanup_task(self.config, record)
+                try:
+                    result = await self.submit(cleanup)
+                except Exception:
+                    logger.exception(
+                        "yunxiao mr maker could not clean up closed mr task_id={} repo={} mr={}",
+                        record.task_id,
+                        record.repo,
+                        record.mr_iid,
+                    )
+                    continue
                 await asyncio.to_thread(
                     self.store.update_managed_cursor,
                     task_id=record.task_id,
@@ -84,10 +95,11 @@ class YunxiaoMrMakerFollowUpPoller:
                     active=False,
                 )
                 logger.info(
-                    "yunxiao mr maker follow-up archived closed mr task_id={} repo={} mr={}",
+                    "yunxiao mr maker cleaned up closed mr task_id={} repo={} mr={} accepted={}",
                     record.task_id,
                     record.repo,
                     record.mr_iid,
+                    bool(result.get("accepted", False)),
                 )
                 continue
             comments = ()
@@ -137,6 +149,23 @@ class YunxiaoMrMakerFollowUpPoller:
                 active=True,
             )
         return submitted
+
+
+def build_cleanup_task(config: YunxiaoMrMakerConfig, record: ManagedMergeRequest) -> AgentTask:
+    settings = config.repos[record.repo]
+    dedupe_key = f"yunxiao-mr-maker:{record.repo}#{record.mr_iid}:cleanup"
+    return AgentTask(
+        kind=FOLLOWUP_KIND,
+        task_id=f"{record.task_id}-cleanup",
+        action=TaskAction.CLEANUP,
+        context_key=record.context_key,
+        prompt=(
+            f"Yunxiao merge request !{record.mr_iid} in {record.repo} is closed or merged. Clean up local agent state."
+        ),
+        dedupe_key=dedupe_key,
+        workspace=branch_workspace_ref(repo=record.repo, settings=settings, branch=record.branch_name),
+        metadata={"plugin_id": "yunxiao_mr_maker", "cleanup": True},
+    )
 
 
 def build_follow_up_task(

@@ -147,3 +147,17 @@ def test_note_review_command_and_self_comment(tmp_path) -> None:
     assert command.trigger == "review_command"
     assert self_comment.action is ReviewAction.IGNORED
     assert "authored by the configured agent" in self_comment.reason
+
+
+def test_closed_merge_request_is_cleanup(tmp_path) -> None:
+    event = parse_codeup_event(
+        "Merge Request Hook",
+        "closed-1",
+        merge_request_payload(state="closed", action="close"),
+        repos_by_id=repos_by_id({"org/proj/repo": repo(tmp_path)}),
+    )
+
+    assert event.action is ReviewAction.CLEANUP
+    assert event.change_request is not None
+    assert event.change_request.iid == 7
+    assert event.trigger == "cleanup"

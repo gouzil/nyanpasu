@@ -81,6 +81,11 @@ class YunxiaoReviewerStore:
             )
         return True, first, head_changed, ci_changed
 
+    def heads(self, repo: str) -> list[tuple[int, str]]:
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT iid, head_sha FROM yunxiao_reviewer_heads WHERE repo = ?", (repo,)).fetchall()
+        return [(int(row[0]), str(row[1])) for row in rows]
+
     def forget(self, *, repo: str, iid: int) -> None:
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM yunxiao_reviewer_heads WHERE repo = ? AND iid = ?", (repo, iid))

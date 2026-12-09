@@ -25,6 +25,7 @@ class YunxiaoWebhookError(ValueError):
 
 class ReviewAction(StrEnum):
     REVIEW = "review"
+    CLEANUP = "cleanup"
     IGNORED = "ignored"
 
 
@@ -155,9 +156,10 @@ def _parse_merge_request(
         return ReviewEvent(
             delivery_id=delivery_id,
             source=MERGE_REQUEST_HEADER,
-            action=ReviewAction.IGNORED,
+            action=ReviewAction.CLEANUP,
             change_request=change_request,
-            reason=f"merge request is not open for review ({action or change_request.state})",
+            trigger="cleanup",
+            trigger_summary="Merge request was closed or merged.",
             raw=payload,
         )
     if change_request.draft:
