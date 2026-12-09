@@ -6,7 +6,24 @@
     "merge_base_sha": "abcdef0123456789abcdef0123456789abcdef01",
     "inventory_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   },
-  "summary": "常规与深度审查已完成；建议删除重复维护的启用状态，相关边界测试仍有保留价值。以下均为示例数据。",
+  "summary": "服务新增配置热重载，开启后修改配置文件即可更新后续请求的行为。以下均为示例数据。",
+  "review_focus": {
+    "interfaces": [
+      "CLI 新增 serve --reload。原有启动命令默认仍只读一次配置，加上该选项后会监听文件变化。",
+      "环境变量新增 APP_RELOAD=1。用环境变量配置的部署也可以开启监听，未设置时默认关闭。",
+      "公开方法新增 ConfigStore.reload()。嵌入服务的调用方可以主动重新读取配置，解析失败时收到 ConfigError。"
+    ],
+    "similar_prs": [
+      {
+        "url": "https://github.com/example/project/pull/42",
+        "relationship": "该 PR 加入了手动重载入口，本次让文件监听器复用同一入口。"
+      }
+    ],
+    "architecture": [
+      "过去 Handler 保存启动时的配置。现在 ConfigStore 负责替换配置，重点看解析失败后，Handler 是否仍能读到上一次成功的配置。 https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/config.py#L40-L48"
+    ],
+    "architecture_diagram": "flowchart LR\n    watcher[文件监听器] -->|触发重载| store[ConfigStore]\n    handler[Handler] -->|每次请求读取配置| store"
+  },
   "stages": {
     "general": {
       "status": "completed",
@@ -44,26 +61,6 @@
         }
       ]
     }
-  },
-  "pr_split": {
-    "status": "recommended",
-    "summary": "共享解析可先独立合入，环境变量接入依赖该解析器；此拆分建议不阻塞合入。",
-    "parts": {
-      "A": {
-        "title": "共享配置解析",
-        "scope": "共享解析函数、解析测试及格式说明。",
-        "validation": "运行配置解析测试。",
-        "depends_on": []
-      },
-      "B": {
-        "title": "环境变量接入",
-        "scope": "环境变量入口调用解析器，随附入口测试及使用文档。",
-        "validation": "运行环境变量入口测试和配置回归。",
-        "depends_on": ["A"]
-      }
-    },
-    "submission": "unknown",
-    "access": "示例：尚未核实作者的上游写权限，以下按权限分别说明。"
   },
   "findings": {
     "F1": {

@@ -14,11 +14,11 @@ from nyanpasu_github.gh import GitHubCommandError, GitHubSignatureError, gh_json
 from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import GitHubIntegrationConfig, github_integration_from_config
 from nyanpasu_github.workspace import pull_request_workspace_ref
+from nyanpasu_memory.consolidation import MemoryPolicy
+from nyanpasu_memory.store import MemoryAccess, MemoryService, Participation
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
 from nyanpasu.git_ops import safe_slug
-from nyanpasu.memory import MemoryAccess
-from nyanpasu.memory_consolidation import MemoryPolicy
 from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskAction, TaskStatus, WorkspaceRef
 from nyanpasu.store import StateStore
 from nyanpasu_github_reviewer.base_refresh import is_base_refresh
@@ -33,7 +33,7 @@ from nyanpasu_github_reviewer.codenip import (
     prepare_codenip,
 )
 from nyanpasu_github_reviewer.events import event_dedupe_key, parse_github_event
-from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback
+from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
     GitHubReviewerConfig,
     PullRequestRef,
@@ -42,8 +42,6 @@ from nyanpasu_github_reviewer.models import (
     ReviewTrigger,
 )
 from nyanpasu_github_reviewer.poller import GitHubEventsPoller
-from nyanpasu_github_reviewer.pr_compare import prepare_pr_compare, validate_pr_compare_child
-from nyanpasu_github_reviewer.pr_split import prepare_pr_split, validate_pr_split_child
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
     INSTRUCTIONS_DIR,
@@ -139,6 +137,7 @@ class GitHubReviewerPlugin:
                 config,
                 store=self.store,
                 agent=GitHubPollAgent(self),
+                observe_review=self.observe_review,
                 event_status=self.state_store.task_status,
             )
             self.poller_task = asyncio.create_task(poller.run_forever())
@@ -187,12 +186,38 @@ class GitHubReviewerPlugin:
             except json.JSONDecodeError as exc:
                 raise HTTPException(status_code=400, detail=f"invalid JSON payload: {exc}") from exc
             event = parse_github_event(github_event, delivery_id, payload, agent_login=self.config.github_login)
+            await self.observe_review(event)
             result = await self.dispatch_event(event)
             if result.get("deferred"):
                 raise HTTPException(status_code=503, detail="Could not verify live PR eligibility.")
             return result
 
         return router
+
+    async def observe_review(self, event: ReviewEvent) -> None:
+        """Index human contributions even when the event requires no agent reply."""
+        pr = event.pr
+        if not self.runtime or not self.config or pr is None or pr.repo not in self.config.repos:
+            return
+        memory = self.runtime.config.memory
+        access = self.config.repos[pr.repo].memory_access(pr.repo)
+        if (
+            not memory.enabled
+            or not memory.consolidate
+            or not access.write_domain
+            or event.raw.get("action") not in {"created", "edited", "updated", "submitted"}
+        ):
+            return
+        if event.github_event == "pull_request_review_comment":
+            key, category = "comment", "inline comment"
+        elif event.github_event == "pull_request_review":
+            key, category = "review", "review"
+        else:
+            return
+        point = review_participation(pr.repo, category, event.raw.get(key) or {}, self.config.github_login)
+        if point:
+            store = MemoryService(self.runtime.config.memory_dir)
+            await asyncio.to_thread(store.record_participation, access, f"github:{pr.key}", [Participation(**point)])
 
     async def dispatch_event(self, event: ReviewEvent, *, wait_for_review: bool = False) -> dict[str, Any]:
         assert self.runtime is not None
@@ -323,20 +348,6 @@ class GitHubReviewerPlugin:
                 "reviewer child roles are supplied by the plugin; omit developer_instructions, "
                 f"move task-specific constraints to {destination}, and retry the create request"
             )
-        if request.purpose == "pr-split":
-            assert self.config is not None
-            return prepare_pr_split(self.config, parent, request)
-        if request.purpose == "pr-compare":
-            assert self.config is not None
-            assert self.runtime is not None
-            return await asyncio.to_thread(
-                prepare_pr_compare,
-                self.runtime.config,
-                self.config,
-                parent,
-                request,
-                functools.partial(_fetch_pr, self.config),
-            )
         if request.purpose != "independent-design":
             fields = {
                 "ci-analysis": ("fingerprint",),
@@ -386,12 +397,6 @@ class GitHubReviewerPlugin:
                 if child.metadata.get("purpose") == "ci-analysis":
                     validate_ci_child(parent, child)
                     continue
-                if child.metadata.get("purpose") == "pr-split":
-                    validate_pr_split_child(parent, child)
-                    continue
-                if child.metadata.get("purpose") == "pr-compare":
-                    validate_pr_compare_child(parent, child)
-                    continue
                 inventory, allowed = self._scope_for_parent(store, parent)
                 assignment = child.metadata.get("inputs", {}).get("review_scope")
                 if (
@@ -407,10 +412,6 @@ class GitHubReviewerPlugin:
             except ValueError as exc:
                 if child.metadata.get("purpose") == "ci-analysis":
                     error = f"CI analysis cannot resume: {exc}. Refresh CI and dispatch with a new request_key."
-                elif child.metadata.get("purpose") == "pr-split":
-                    error = f"PR split analysis cannot resume: {exc}. Read review-inventory and dispatch with a new request_key."
-                elif child.metadata.get("purpose") == "pr-compare":
-                    error = f"PR comparison cannot resume: {exc}. Read review-inventory and dispatch with a new request_key."
                 else:
                     error = (
                         f"Deep review cannot resume: {exc}. Read review-inventory and dispatch with a new request_key."
@@ -749,7 +750,6 @@ class GitHubReviewerPlugin:
             triggers=triggers,
             has_session=bool(context and context.thread_id),
             previous_task_head=context.revision if context else None,
-            inventory=inventory,
             review_delta=review_delta,
         )
         return task.model_copy(

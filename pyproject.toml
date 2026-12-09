@@ -8,6 +8,7 @@ dependencies = [
   "anyio>=4.12.0",
   "backports.zstd>=1.8.0; python_version < '3.14'",
   "fastapi>=0.125.0",
+  "nyanpasu-memory",
   "loguru>=0.7.3",
   "psutil>=7.2.0",
   "pydantic>=2.12.0",
@@ -43,7 +44,7 @@ nyanpasu = "nyanpasu.__main__:app"
 [dependency-groups]
 dev = [
   "gh-slate>=0.1.2",
-  "httpx>=0.28.1",
+  "httpx>=0.29.0",
   "jsonschema>=4.26.0",
   "nyanpasu-github",
   "nyanpasu-github-pr-maker",
@@ -51,7 +52,7 @@ dev = [
   "nyanpasu-yunxiao",
   "nyanpasu-yunxiao-mr-maker",
   "nyanpasu-yunxiao-reviewer",
-  "ty>=0.0.108",
+  "ty>=1.2.0",
   "ruff>=0.17.6",
   "pytest>=9.2.0",
   "pytest-rerunfailures>=16.7",
@@ -59,6 +60,7 @@ dev = [
 
 [tool.uv.workspace]
 members = [
+  "packages/nyanpasu-memory",
   "packages/nyanpasu-github",
   "packages/nyanpasu-github-pr-maker",
   "packages/nyanpasu-github-reviewer",
@@ -69,6 +71,7 @@ members = [
 
 [tool.uv.sources]
 nyanpasu = { workspace = true }
+nyanpasu-memory = { workspace = true }
 nyanpasu-github = { workspace = true }
 nyanpasu-github-pr-maker = { workspace = true }
 nyanpasu-github-reviewer = { workspace = true }

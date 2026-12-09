@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from nyanpasu.memory_search import bm25_scores, tokenize
+from nyanpasu_memory.search import bm25_scores, tokenize, topic_terms
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -79,6 +79,17 @@ class MemoryAccess:
 
 
 @dataclass(frozen=True)
+class Participation:
+    repository: str
+    actor: str
+    role: str
+    path: str
+    detail: str
+    observed_at: str
+    url: str
+
+
+@dataclass(frozen=True)
 class MemorySource:
     id: str
     domain: str
@@ -110,6 +121,7 @@ class MemorySourceCheckpoint(MemorySource):
     input_digest: str
     cursor: int
     task_digests: dict[str, str] = field(default_factory=dict)
+    compacting: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -204,7 +216,7 @@ def _body(text: str, limit: int | None = None) -> str:
     return normalized
 
 
-def _source_content(task_id: str, title: str, body: str, topics, sources) -> dict[str, Any]:
+def _source_content(task_id: str, title: str, body: str, topics, sources, *, body_max_chars: int) -> dict[str, Any]:
     if not isinstance(title, str) or not title.strip() or len(title) > 512 or any(c in title for c in "\r\n\x00"):
         raise ValueError("title must be nonempty single-line text of at most 512 characters")
     topics = _strings(topics, "topics", casefold=True)
@@ -212,7 +224,7 @@ def _source_content(task_id: str, title: str, body: str, topics, sources) -> dic
         raise ValueError("topics must contain at most 32 values of at most 128 characters")
     return {
         "title": unicodedata.normalize("NFC", title).strip(),
-        "body": _body(body, SOURCE_BODY_MAX_CHARS),
+        "body": _body(body, body_max_chars),
         "topics": topics,
         "sources": tuple(sorted(set(_strings(sources, "sources")) | {f"task:{task_id}"})),
     }
@@ -239,6 +251,8 @@ def _markdown(record: MemorySourceCheckpoint | MemorySummary) -> bytes:
     data = asdict(record)
     for name in ("domain", "revision", "body", "stale"):
         data.pop(name, None)
+    if isinstance(record, MemorySourceCheckpoint) and record.compacting is None:
+        data.pop("compacting")
     data["kind"] = "source" if isinstance(record, MemorySourceCheckpoint) else "summary"
     # JSON frontmatter is also valid YAML. Markdown remains the only body store.
     return ("---\n" + json.dumps(data, ensure_ascii=False, indent=2) + "\n---\n\n" + record.body + "\n").encode()
@@ -264,9 +278,10 @@ class MemoryService:
     A completed empty account is retained as a receipt, but never recalled.
     """
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, source_body_max_chars: int = SOURCE_BODY_MAX_CHARS):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.source_body_max_chars = source_body_max_chars
 
     def _directory(self, domain: str) -> Path:
         return self.root / hashlib.sha256(domain.encode()).hexdigest()
@@ -416,6 +431,71 @@ class MemoryService:
         matches.sort(key=lambda item: (-item[0], item[1].title.casefold(), item[1].id))
         return [source for _, source in matches[:limit]]
 
+    def record_participation(
+        self, access: MemoryAccess, context_key: str, observations: Sequence[Participation]
+    ) -> None:
+        """Merge original provider records under the audience lock, independently of agent turns."""
+        domain = self._write_domain(access)
+        if not observations:
+            return
+        with self._locked(domain, write=True) as directory:
+            repo = observations[0].repository.casefold()
+            folder = directory / "participation" / hashlib.sha256(repo.encode()).hexdigest()
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = folder / (hashlib.sha256(context_key.encode()).hexdigest() + ".json")
+            entries = json.loads(path.read_bytes())["entries"] if path.exists() else {}
+            changed = False
+            for item in observations:
+                if item.repository.casefold() != repo:
+                    raise ValueError("participation for one context must belong to one repository")
+                previous = entries.get(item.url)
+                if previous and previous["observed_at"] > item.observed_at:
+                    continue
+                value = asdict(item)
+                if previous != value:
+                    entries[item.url] = value
+                    changed = True
+            if changed:
+                self._atomic_write(path, _json({"context": context_key, "entries": entries}))
+
+    def find_participants(
+        self, access: MemoryAccess, repository: str, query: str, *, limit: int = 5
+    ) -> list[dict[str, Any]]:
+        """Rank original contributions and the technical topics of their published context."""
+        observed = []
+        repo_id = hashlib.sha256(repository.casefold().encode()).hexdigest()
+        for domain in access.read_domains:
+            with self._locked(domain) as directory:
+                folder = directory / "participation" / repo_id
+                if not folder.exists():
+                    continue
+                sources = {
+                    s.context_key: s for s in self._sources(directory, domain, self._manifest(directory, domain))
+                }
+                for path in sorted(folder.glob("*.json")):
+                    data = json.loads(path.read_bytes())
+                    context = data["context"]
+                    source = sources.get(context)
+                    title, topics = (source.title, source.topics) if source else (context, ())
+                    observed.extend((item, context, title, topics) for item in data["entries"].values())
+        scores = bm25_scores(
+            topic_terms(query),
+            [
+                ((item["path"], 5.0), (item["detail"], 3.0), (title, 1.0), (" ".join(topics), 1.0))
+                for item, _, title, topics in observed
+            ],
+            prefix=True,
+        )
+        hits = sorted(
+            zip(scores, observed, strict=True), key=lambda hit: (hit[0], hit[1][0]["observed_at"]), reverse=True
+        )
+        choices = {}
+        for score, (item, context, _, topics) in hits:
+            if score <= 0 or len(choices) >= limit:
+                break
+            choices.setdefault(item["actor"].casefold(), {**item, "context": context, "topics": topics})
+        return list(choices.values())
+
     def list_summaries(self, access: MemoryAccess) -> list[MemorySummary]:
         result = []
         for domain in access.read_domains:
@@ -477,6 +557,7 @@ class MemoryService:
         sources: Sequence[str] = (),
         expected_revision: str | None = None,
         completed_task_digests: dict[str, str] | None = None,
+        compacting: bool | None = None,
     ) -> MemorySourceCheckpoint:
         domain = self._write_domain(access)
         task_id = _task_id(task_id)
@@ -487,13 +568,14 @@ class MemoryService:
         if not isinstance(complete, bool):
             raise ValueError("complete must be a boolean")
         content: dict[str, Any] = {
-            **_source_content(task_id, title, body, topics, sources),
+            **_source_content(task_id, title, body, topics, sources, body_max_chars=self.source_body_max_chars),
             "input_digest": input_digest,
             "cursor": cursor,
             "complete": complete,
             "context_key": context_key,
             "context_generation": context_generation,
             "source_order": _source_order(source_order),
+            "compacting": None if complete else compacting,
         }
         source_id = _source_id(domain, context_key, context_generation)
         with self._locked(domain, write=True) as directory:

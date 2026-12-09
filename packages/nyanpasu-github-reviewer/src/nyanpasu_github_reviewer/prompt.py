@@ -6,8 +6,9 @@ from pathlib import Path
 from string import Template
 from typing import TYPE_CHECKING
 
+from nyanpasu_github.instructions import PUBLIC_WRITING
+
 from nyanpasu_github_reviewer.models import ReviewTrigger
-from nyanpasu_github_reviewer.pr_split import SPLIT_LINE_THRESHOLD, changed_line_count
 
 if TYPE_CHECKING:
     from nyanpasu.targets import ExecutionTarget
@@ -39,6 +40,7 @@ def build_review_instructions(config: GitHubReviewerConfig, pr: PullRequestRef) 
         request_changes="enabled" if config.request_changes_on_findings else "disabled",
         publication_mode=publication_mode(config),
         review_workflow=INSTRUCTIONS_DIR / "review-workflow.md",
+        public_writing=PUBLIC_WRITING,
         output_reference=INSTRUCTIONS_DIR / "review-output.md",
         dashboard_config=TEMPLATES_DIR / "boards.toml",
     )
@@ -114,7 +116,6 @@ def build_review_prompt(
     triggers: tuple[ReviewTrigger, ...],
     has_session: bool = False,
     previous_task_head: str | None = None,
-    inventory: dict | None = None,
     review_delta: dict | None = None,
 ) -> str:
     notices = [followup_notice(trigger) for trigger in triggers]
@@ -141,10 +142,6 @@ def build_review_prompt(
             lines.append("Recheck open findings: " + json.dumps(findings, ensure_ascii=False, separators=(",", ":")))
     elif previous_task_head:
         lines.append(f"Previous task head (not proof of completed review): {previous_task_head}")
-    if inventory is not None:
-        changed_lines = changed_line_count(inventory)
-        if changed_lines > SPLIT_LINE_THRESHOLD:
-            lines.append(f"PR split analysis required: {changed_lines} direct-base changed lines.")
     if pr.stack is not None:
         lines.append(f"Stack #{pr.stack.number}; trunk: {pr.stack.base_ref}. Review this PR's direct-base diff.")
     for trigger, notice in zip(triggers, notices, strict=True):
@@ -174,7 +171,7 @@ def build_ci_followup_instructions(config: GitHubReviewerConfig, pr: PullRequest
     return (
         f"You are {config.agent_name}, the parent reviewer for {pr.repo} PR #{pr.number}.\n"
         f"Your GitHub identity is {identity}. Act only as this account.\n"
-        f"This turn handles CI only. Use concise {config.review_language} in public output.\n"
+        f"This turn handles CI only. Use {config.review_language} in public. {PUBLIC_WRITING}\n"
         f"Publication mode: {publication_mode(config)}.\n\n"
         f"Follow {INSTRUCTIONS_DIR / 'ci-followup.md'} for eligibility, CI analysis and publication. "
         f"Dashboard: {TEMPLATES_DIR / 'boards.toml'} (profile review)."

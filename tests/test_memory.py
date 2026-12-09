@@ -7,9 +7,7 @@ from dataclasses import replace
 from threading import Barrier
 
 import pytest
-from pydantic import BaseModel, Field
-
-from nyanpasu.memory import (
+from nyanpasu_memory.store import (
     SOURCE_BODY_MAX_CHARS,
     SUMMARY_MAX_BYTES,
     MemoryAccess,
@@ -17,10 +15,12 @@ from nyanpasu.memory import (
     MemoryDenied,
     MemoryNotFound,
     MemoryService,
+    Participation,
     SummaryTooLarge,
     summary_block,
     validate_summary_block,
 )
+from pydantic import BaseModel, Field
 
 PUBLIC = MemoryAccess(("public",), "public")
 ALICE = MemoryAccess(("public", "private:alice"), "private:alice")
@@ -656,7 +656,7 @@ def test_concurrent_same_source_writers_only_publish_one_result(service):
 def test_source_character_budget_and_summary_byte_budget_reject_oversized_output(service):
     source = checkpoint(service, body="源" * SOURCE_BODY_MAX_CHARS)
     assert len(source.body.encode()) > SOURCE_BODY_MAX_CHARS
-    with pytest.raises(ValueError, match="16000"):
+    with pytest.raises(ValueError, match=str(SOURCE_BODY_MAX_CHARS)):
         checkpoint(service, task_id="too-large", body="源" * (SOURCE_BODY_MAX_CHARS + 1))
     with pytest.raises(ValueError, match="1024"):
         summarize(service, body="导" * (SUMMARY_MAX_BYTES + 1))
@@ -1022,3 +1022,26 @@ def test_invalid_source_context_metadata_never_publishes(service, overrides):
     with pytest.raises(ValueError):
         checkpoint(service, **overrides)
     assert service.list_sources(PUBLIC) == []
+
+
+def test_participants_follow_published_evidence_and_audience(tmp_path):
+    memory = MemoryService(tmp_path)
+    point = Participation(
+        "org/repo",
+        "Ada",
+        "inline comment",
+        "compiler/pass.py",
+        "Bind shape before lowering.",
+        "2026-10-04T12:00:00Z",
+        "https://github.com/org/repo/pull/1#discussion_r42",
+    )
+    memory.record_participation(ALICE, "test-context", [point])
+    memory.record_participation(
+        ALICE, "test-context", [point, replace(point, detail="obsolete", observed_at="2025-01-01T00:00:00Z")]
+    )
+    checkpoint(memory, ALICE)
+    assert not memory.find_participants(ALICE, "org/repo", "obsolete")
+    assert not memory.find_participants(BOB, "org/repo", "shape")
+    assert not memory.find_participants(ALICE, "other/repo", "shape")
+    (match,) = memory.find_participants(ALICE, "org/Repo", "shape")
+    assert (match["actor"], match["url"], match["path"]) == (point.actor, point.url, point.path)
