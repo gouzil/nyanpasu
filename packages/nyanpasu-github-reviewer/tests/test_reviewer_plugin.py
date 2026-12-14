@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from nyanpasu_memory.context import build_memory_context
-from nyanpasu_memory.store import MemorySummary
+from nyanpasu_memory.knowledge import KnowledgePoint
+from nyanpasu_memory.store import KnowledgeBatch
 from test_github_events import issue_comment_payload, pr_payload, pull_request_review_payload, review_comment_payload
 
-from nyanpasu.config import CodexBackendConfig, ModelSettings, NyanpasuConfig
+from nyanpasu.config import CodexBackendConfig, MemoryAgentConfig, ModelSettings, NyanpasuConfig
 from nyanpasu.control_tools import EmptyInput
 from nyanpasu.models import AgentContext, AgentTask, TaskAction
 from nyanpasu.store import StateStore
@@ -125,9 +126,6 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
     assert prepared.workspace is not None and prepared.workspace.revision == "head-b"
     assert prepared.metadata["pull_request"]["head_sha"] == "head-b"
     assert len(prepared.metadata["triggers"]) == 2
-    assert prepared.prompt.startswith("Review ")
-    assert prepared.prompt.count("Target head:") == 1
-    assert "Target head: head-b" in prepared.prompt
     assert "head-a" not in prepared.prompt
     assert (
         'Powered by <a href="https://github.com/ShigureLab/nyanpasu">Nyanpasu</a> with runtime-model high'
@@ -136,22 +134,21 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
 
 
 @pytest.mark.anyio
-async def test_preparation_reads_completed_context_at_execution(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("interfaces", [[], ["old entry"]])
+async def test_review_rebuilds_outdated_interfaces_without_losing_the_review_delta(tmp_path, monkeypatch, interfaces):
     plugin = _plugin(tmp_path)
-    queued = _task(plugin, "synchronize", "head-b")
     _stub_github(monkeypatch)
-    context = AgentContext(
-        context_key=queued.context_key,
-        thread_id="existing-thread",
-        session_worktree=tmp_path / "worktree",
-        workspace_key="ExampleOrg/ExampleRepo",
-        revision="head-a",
-    )
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    data = {"review_focus": {"interfaces": interfaces}}
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *args: {"data": data})
+    delta = Mock(return_value={"previous_source": {"head_sha": "head-a"}, "open_findings": []})
+    monkeypatch.setattr(module, "build_review_delta", delta)
 
-    prepared = await plugin.prepare_task(queued, (), context)
+    prepared = await plugin.prepare_task(_task(plugin, "synchronize", "head-b"), (), None)
 
-    assert prepared.prompt.startswith("Continue reviewing ")
-    assert "Previous task head (not proof of completed review): head-a" in prepared.prompt
+    assert "git diff head-a..head-b" in prepared.prompt
+    assert "review-dashboard.md" in prepared.prompt and "review.schema.json" in prepared.prompt
+    assert delta.call_args.args[-1] == {"review_focus": {"interfaces": interfaces}}
 
 
 @pytest.mark.anyio
@@ -183,29 +180,26 @@ async def test_title_edit_is_short_only_for_an_already_reviewed_unmixed_range(
     )
     coalesced = (_task(plugin, "synchronize", "head-b"),) if other_trigger else ()
     prepared = await plugin.prepare_task(edit, coalesced, context)
-    assert 'PR 标题变更："Old" → "New"。' in prepared.prompt
-    if not same_review:
-        assert "git diff head-a..head-b" in prepared.prompt
-    elif other_trigger:
-        assert "Target head: head-b" in prepared.prompt
-    else:
+    if same_review and not other_trigger:
         assert prepared.prompt == edit.prompt
+    else:
+        assert edit.prompt in prepared.prompt and "head-b" in prepared.prompt
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("event_type", "payload", "expected"),
+    ("event_type", "payload"),
     [
-        ("issue_comment", issue_comment_payload("@review-bot can we retry?"), "@review-bot can we retry?"),
-        ("pull_request_review_comment", review_comment_payload(body="@review-bot fixed"), "@review-bot fixed"),
-        ("pull_request_review", pull_request_review_payload("/review the retry path"), "/review the retry path"),
-        ("pull_request", pr_payload("review_requested") | {"requested_reviewer": {"login": "review-bot"}}, "请求"),
-        ("pull_request", pr_payload("ready_for_review"), "草稿"),
-        ("pull_request", pr_payload("reopened"), "重新打开"),
+        ("issue_comment", issue_comment_payload("@review-bot can we retry?")),
+        ("pull_request_review_comment", review_comment_payload(body="@review-bot fixed")),
+        ("pull_request_review", pull_request_review_payload("/review the retry path")),
+        ("pull_request", pr_payload("review_requested") | {"requested_reviewer": {"login": "review-bot"}}),
+        ("pull_request", pr_payload("ready_for_review")),
+        ("pull_request", pr_payload("reopened")),
     ],
 )
 async def test_same_range_events_deliver_the_notice_to_a_live_or_resumed_review(
-    tmp_path, monkeypatch, event_type, payload, expected
+    tmp_path, monkeypatch, event_type, payload
 ):
     plugin = _plugin(tmp_path)
     _stub_github(monkeypatch, number=123)
@@ -216,7 +210,7 @@ async def test_same_range_events_deliver_the_notice_to_a_live_or_resumed_review(
     incoming = _admit(plugin, plugin.event_to_task(event))
     fresh = await plugin.prepare_task(incoming, (), None)
     assert incoming.steer_key and incoming.steer_key == fresh.steer_key
-    assert expected in incoming.prompt and "Target head:" in fresh.prompt
+    assert incoming.prompt and incoming.prompt in fresh.prompt
     if item := raw.get("comment") or raw.get("review"):
         assert item["html_url"] in incoming.prompt and item["user"]["login"] in incoming.prompt
 
@@ -311,14 +305,17 @@ async def test_preparation_uses_review_subject_for_memory_instead_of_dashboard_t
         monkeypatch.setattr(module, "fetch_ci_snapshot", lambda *args: CISnapshot(head_sha="head-b"))
         monkeypatch.setattr(module, "_has_skip_review_label", lambda *args: False)
         monkeypatch.setattr(module, "read_review_dashboard", lambda *args: None)
-    unrelated = MemorySummary(
+
+    def points(text: str):
+        return (KnowledgePoint(subject=text, body=text, topics=[], paths=[], symbols=[], audience="project"),)
+
+    unrelated = KnowledgeBatch(
         id="a" * 32,
         domain="shared:github:ExampleOrg/ExampleRepo",
         context_key="github:ExampleOrg/ExampleRepo#2",
         context_generation=1,
-        body="Dashboard publication and verification state.",
-        sources=(),
-        source_revisions={},
+        points=points("Dashboard publication and verification state."),
+        source_revisions={"source": "v1"},
         revision="dashboard-revision",
         updated_at="2026-10-04T00:00:00+00:00",
     )
@@ -326,15 +323,15 @@ async def test_preparation_uses_review_subject_for_memory_instead_of_dashboard_t
         unrelated,
         id="b" * 32,
         context_key="github:ExampleOrg/ExampleRepo#3",
-        body="LoRA adapter receipts verify the loaded weights.",
+        points=points("LoRA adapter receipts verify the loaded weights."),
         revision="adapter-revision",
     )
 
     prepared = await plugin.prepare_task(queued, (), None)
-    result = build_memory_context(prepared, [unrelated, relevant])
+    result = build_memory_context(prepared, [unrelated, relevant], MemoryAgentConfig())
 
-    assert [entry.id for entry in result.selected] == [relevant.id]
-    assert [(entry.id, entry.reason) for entry in result.skipped] == [(unrelated.id, "irrelevant")]
+    assert [entry.id for entry in result.selected] == [next(relevant.entries()).id]
+    assert not result.skipped
     assert "memory_query" in prepared.metadata
 
 
@@ -525,7 +522,6 @@ async def test_hydration_and_preparation_refresh_stack_membership(tmp_path, monk
     prepared = await plugin.prepare_task(queued, (), None)
     assert prepared.action is TaskAction.RUN
     assert prepared.metadata["pull_request"]["base_ref"] == "lower"
-    assert "Stack #7; trunk: main" in prepared.prompt
     assert prepared.metadata["review_inventory"]["base_ref"] == "lower"
 
     # Leaving the stack while queued cannot inherit the old trunk's permission.
@@ -618,3 +614,40 @@ def test_explicit_review_requests_on_same_head_remain_admissible(tmp_path, monke
     for _ in range(2):
         task = plugin.event_to_task(manual_review_event("ExampleOrg/ExampleRepo", 123))
         assert store.record_task(_admit(plugin, task))
+
+
+def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    raw = _pr_payload("review_requested", "head-b") | {"requested_reviewer": {"login": "ada"}}
+    event = parse_github_event("pull_request", "new-perspective", raw, agent_login="review-bot")
+    task = _admit(plugin, plugin.event_to_task(event))
+    assert not task.steer_key
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    _stub_github(
+        monkeypatch,
+        labels=[],
+        user={"login": "author"},
+        requested_reviewers=[
+            {"login": "Lin"},
+            {"login": "Ada"},
+            {"login": "review-bot"},
+            {"login": "author"},
+            {"login": "ci", "type": "Bot"},
+        ],
+    )
+    assert plugin._check_admission(event)[1] is None
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *args: {"data": {}})
+    monkeypatch.setattr(
+        module, "build_review_delta", lambda *args: {"previous_source": {"head_sha": "head-b"}, "open_findings": []}
+    )
+    prepared = plugin._prepare_review(task, (), None)
+    assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada", "Lin"]
+    assert prepared.metadata["pull_request_author"] == "author"
+    assert "Ada, Lin" in prepared.prompt and "unchanged head" in prepared.prompt
+    assert "Never speak for them" in prepared.prompt and "This range was reviewed" not in prepared.prompt
+    assert prepared.metadata["review_from_sha"] == "base-a"
+    _stub_github(monkeypatch, labels=[], requested_reviewers=[{"login": "Lin"}])
+    assert plugin._check_admission(event)[1] == "review_request_withdrawn"
+    assert plugin._prepare_review(task, (), None).action is TaskAction.IGNORED
+    mixed = plugin._prepare_review(task, (_task(plugin, "synchronize", "head-b"),), None)
+    assert mixed.action is TaskAction.RUN and "Lin" in mixed.prompt and "Ada" not in mixed.prompt

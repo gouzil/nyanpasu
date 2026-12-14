@@ -7,14 +7,15 @@ from loguru import logger
 from nyanpasu.models import InstructionDocument
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from nyanpasu_github.models import GitHubRepoSettings, InstructionDocumentSettings
 
 
 PUBLIC_WRITING = (
-    "Write GitHub messages for a developer opening this PR for the first time. Lead with the answer or conclusion. "
-    "For a problem, say when it happens and what breaks. When someone needs to act, name the change or question. "
-    "Use short sentences and concrete words. Keep the symbols, evidence and uncertainty needed to verify the claim. "
-    "Cut preambles, process narration and repeated conclusions."
+    "Write to a teammate. Lead with the answer. Explain a problem through the input or action that triggers it "
+    "and what the caller sees. Suggest the smallest useful change. Keep names, evidence and uncertainty precise. "
+    "Use natural sentences and skip stock phrases, process updates and repeated summaries."
 )
 
 
@@ -45,7 +46,7 @@ def instruction_documents_for_repo(
     *,
     repo: str,
     plugin_instruction_docs: tuple[InstructionDocumentSettings, ...],
-    repo_settings: dict[str, GitHubRepoSettings],
+    repo_settings: Mapping[str, GitHubRepoSettings],
 ) -> tuple[InstructionDocument, ...]:
     settings = list(plugin_instruction_docs)
     if repo_config := repo_settings.get(repo):

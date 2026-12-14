@@ -23,6 +23,8 @@ Package versions and complete transitive dependencies remain authoritative in [p
 | [Yunxiao CLI (`yunxiao`)](https://github.com/gouzil/yunxiao-cli) | Required for all Yunxiao plugins                  | Authentication and every Codeup/Flow API call                |
 | [yx-llm](https://github.com/gouzil/yunxiao-llm)                  | Required for Yunxiao reviewer context and writes  | MR snapshot, comments, checks, inline comments, review       |
 | Git push access to the configured Codeup remote                  | Required for Yunxiao merge request creation       | Pushing the task branch before MR creation                   |
+| [GitHub Next Projections](projections.md)                        | Required for enabled review projections           | Compare public declarations and architecture across a PR     |
+| [Chromium and FFmpeg](projections.md#architecture-animations)    | Required for architecture animations              | Render graph frames and encode the looping PNG               |
 | [SQLite](sqlite.md)                                              | Python module required; CLI optional              | Persistent task state and optional manual diagnostics        |
 
 ## Agent skills
@@ -34,7 +36,7 @@ Skills contain instructions; their command-line tools are separate installations
 | [github-conversation](github-conversation.md)                                | Required by the current reviewer workflow | `gh-llm`, authenticated `gh`              |
 | [gh-slate](gh-slate-skill.md)                                                | Required by the current reviewer workflow | `gh-slate`, authenticated `gh`            |
 | [ast-grep](ast-grep-skill.md)                                                | Optional                                  | `ast-grep` CLI                            |
-| [Codenip](codenip.md)                                                        | Optional, experimental                    | Repository access and a lightweight model |
+| [Codenip](codenip.md)                                                        | Optional                                  | Repository access and a lightweight model |
 | [Skill Installer, Skill Creator, and discovery helpers](skill-management.md) | Optional setup/authoring helpers          | Selected agent; installer-specific tools  |
 | [gh-stack skill](gh-stack.md)                                                | Optional for authoring stacks             | `gh stack`                                |
 | [Project-specific skills and MCP integrations](agent-integrations.md)        | Optional                                  | Depends on the project or integration     |

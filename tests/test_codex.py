@@ -193,7 +193,12 @@ def test_app_server_requests_include_approvals_reviewer(tmp_path: Path) -> None:
         assert "persistExtendedHistory" not in params
         assert "experimentalRawEvents" not in params
         assert "baseInstructions" not in params
-    for _, params in backend.requests[::4]:
+    for method, params in backend.requests[::4]:
+        if method == "thread/resume":
+            assert params["threadId"] == "thread-1"
+            assert params["excludeTurns"] is True
+        else:
+            assert "excludeTurns" not in params
         assert params["config"] == {"model_reasoning_effort": "medium"}
         assert "developerInstructions" not in params
     for (_, params), text in zip(backend.requests[3::4], ("review", "new commit"), strict=True):
@@ -280,6 +285,28 @@ class RecordingAppServerBackend(CodexAppServerBackend):
 
     async def _write(self, message: dict[str, Any]) -> None:
         self.responses.append(message)
+
+
+@pytest.mark.anyio
+async def test_rpc_timeout_identifies_the_request(tmp_path):
+    config = NyanpasuConfig(
+        state_dir=tmp_path, backends={"codex": CodexBackendConfig(options=CodexOptions(rpc_timeout_seconds=1))}
+    )
+    backend = RecordingAppServerBackend(config)
+    with pytest.raises(TimeoutError, match="thread/resume timed out after 1s"):
+        await backend._request_started("thread/resume", {"threadId": "thread-1"})
+    assert not backend._pending
+
+
+@pytest.mark.anyio
+async def test_turn_timeout_reports_deadline_after_interrupt(tmp_path, monkeypatch):
+    backend = RecordingAppServerBackend(NyanpasuConfig(state_dir=tmp_path))
+    interrupt = AsyncMock()
+    monkeypatch.setattr(backend, "_interrupt_turn", interrupt)
+    execution = _target(backend).model_copy(update={"turn_timeout_seconds": 1})
+    with pytest.raises(TimeoutError, match="Codex turn timed out after 1s"):
+        await backend.run_turn(execution=execution, cwd=tmp_path, prompt="review", thread_id=None)
+    interrupt.assert_awaited_once_with(("thread-1", "turn-1"))
 
 
 @pytest.mark.anyio

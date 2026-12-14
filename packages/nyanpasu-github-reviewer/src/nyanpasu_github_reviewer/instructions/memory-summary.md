@@ -1,6 +1,1 @@
-Start with the PR's core technical change, preserving concrete domain/module/interface terms
-so related PRs can find this memory. Then retain the most valuable human feedback or verified
-technical mechanism, with its reason and applicability. Link to the full source account.
-If the budget is tight, choose fewer complete points, keeping the PR's technical identity.
-Never replace substance with review status, dashboard operations, CI refreshes, hold labels,
-or routine follow-ups. An account containing only workflow/status deserves an empty summary.
+Keep caller-visible contracts, mechanisms and limitations under project. Reserve github_reviewer.review for scoped human review guidance. Use github_reviewer.codenip only for evidenced distinctions that affect which checks apply. Never infer rule quality from frequency, silence or incomplete coverage.

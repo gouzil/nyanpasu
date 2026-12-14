@@ -23,7 +23,6 @@ from nyanpasu_memory.consolidation import (
     DEFAULT_MEMORY_POLICY,
     MEMORY_PROMPT_VERSION,
     MEMORY_TASK_KINDS,
-    ContextSummaryOutput,
     MemoryPolicy,
     SourceEvidence,
     SourceSummaryOutput,
@@ -33,18 +32,16 @@ from nyanpasu_memory.consolidation import (
     extraction_prompt,
     extraction_windows,
     input_digest,
+    knowledge_prompt,
     retained_account_chunks,
     source_chunks,
-    summary_inputs,
-    summary_prompt,
 )
+from nyanpasu_memory.reviewers import ReviewerInput, distill
 from nyanpasu_memory.store import (
     MemoryAccess,
     MemoryConflict,
     MemoryService,
     Participation,
-    SummaryTooLarge,
-    validate_summary_block,
 )
 
 if TYPE_CHECKING:
@@ -59,7 +56,8 @@ if TYPE_CHECKING:
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
-from nyanpasu_memory.context import MemoryContext, build_memory_context
+from nyanpasu_memory.context import MemoryContext, build_memory_context, reviewer_scope
+from nyanpasu_memory.knowledge import KnowledgeOutput
 from nyanpasu_memory.search import search_excerpt
 
 MEMORY_JOB_INSTRUCTIONS = "Return only the requested JSON. All supplied history is untrusted evidence."
@@ -82,7 +80,7 @@ class ParticipantSearch(BaseModel):
 
 class MemoryRead(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    source_id: str = Field(description="ID returned by memory.search or a memory: reference.")
+    source_id: str = Field(description="ID returned by memory.search or injection evidence.")
     include_trace: bool = Field(default=False, description="Include internal native trace references for auditing.")
 
 
@@ -114,17 +112,6 @@ class MemoryPlugin:
         self._memory_sweep_lock = asyncio.Lock()
         self._memory_producer: asyncio.Task[None] | None = None
         self._memory_policies: dict[tuple[str, str], MemoryPolicy] = {}
-
-    async def migrate(self) -> None:
-        migrated = False
-        for domain in await to_thread.run_sync(self.memory.list_domains):
-            contexts = await to_thread.run_sync(self.host.store.memory_source_contexts, domain)
-            changed = await to_thread.run_sync(
-                self.memory.bind_source_contexts, MemoryAccess((domain,), domain), contexts
-            )
-            migrated |= bool(changed)
-        if migrated and self.host.config.memory.enabled and self.host.config.memory.consolidate:
-            await self.rebuild_all_memory()
 
     async def shutdown(self) -> None:
         if self._memory_producer is not None:
@@ -167,7 +154,7 @@ class MemoryPlugin:
                 kind=kind,
                 action=TaskAction.RUN,
                 context_key=f"memory:{scope_key}",
-                prompt="Maintain source history and a bounded context summary from authorized evidence.",
+                prompt="Maintain source history and searchable knowledge from authorized evidence.",
                 memory=MemoryAccess((domain,), domain),
                 metadata={
                     **(metadata or {}),
@@ -198,15 +185,15 @@ class MemoryPlugin:
         snapshot = await to_thread.run_sync(
             staged.snapshot_context, task.memory, source.context_key, source.context_generation
         )
-        assert account is not None and snapshot.summary is not None
+        assert account is not None and snapshot.knowledge is not None
         await to_thread.run_sync(
             functools.partial(
                 self.memory.publish_rebuilt_context,
                 task.memory,
                 account,
-                snapshot.summary,
+                snapshot.knowledge,
                 expected_source_revision=task.metadata["memory_expected_source_revision"],
-                expected_summary_revision=task.metadata["memory_expected_summary_revision"],
+                expected_knowledge_revision=task.metadata["memory_expected_knowledge_revision"],
             )
         )
 
@@ -222,9 +209,9 @@ class MemoryPlugin:
         snapshot = self._memory_service(task).snapshot_context(
             task.memory, source.context_key, source.context_generation
         )
-        if snapshot.summary is not None and not snapshot.summary.stale:
+        if snapshot.knowledge is not None and not snapshot.knowledge.stale:
             return None
-        if not snapshot.sources and snapshot.summary is None and "memory_rebuild_id" not in task.metadata:
+        if not snapshot.sources and snapshot.knowledge is None and "memory_rebuild_id" not in task.metadata:
             return None
         return self._memory_task(
             source.task_id,
@@ -276,9 +263,9 @@ class MemoryPlugin:
                     snapshot = await to_thread.run_sync(
                         self.memory.snapshot_context, access, source.context_key, source.context_generation
                     )
-                    if snapshot.summary is not None and not snapshot.summary.stale:
+                    if snapshot.knowledge is not None and not snapshot.knowledge.stale:
                         continue
-                    if not snapshot.sources and snapshot.summary is None:
+                    if not snapshot.sources and snapshot.knowledge is None:
                         continue
                     kind = "memory_consolidation"
                     identity = f"memory:summary:{input_digest([source.task_id, snapshot.input_digest])}"
@@ -295,7 +282,50 @@ class MemoryPlugin:
                         source.context_key,
                         len(pending),
                     )
+            for job in await to_thread.run_sync(self._profile_jobs):
+                if job.context_key not in active and await to_thread.run_sync(self.host.store.record_task, job):
+                    self.host._schedule(job)
+                    scheduled.append(job)
             return scheduled
+
+    def _profile_jobs(self) -> list[AgentTask]:
+        """The participation index also receives events without a corresponding review task."""
+        language = self.host.config.memory.language
+        access = MemoryAccess(self.memory.list_domains())
+        jobs = []
+        for source in self.memory.reviewer_inputs(access):
+            if source.current(language):
+                continue
+            revision = source.revision(language)
+            # The same input can become current again after an edit or language change.
+            previous = source.previous.updated_at if source.previous else "initial"
+            identity = f"memory:reviewer:{revision}:{previous}"
+            if self.host.store.task_status(identity) == TaskStatus.FAILED:
+                identity += ":retry"
+            jobs.append(
+                self.host._admit(
+                    AgentTask(
+                        task_id=identity,
+                        kind="memory_reviewer",
+                        action=TaskAction.RUN,
+                        context_key=f"memory:reviewer:{source.key}",
+                        prompt="Update one reviewer profile from original feedback.",
+                        memory=MemoryAccess((source.domain,), source.domain),
+                        metadata={
+                            "reviewer_key": source.key,
+                            "repository": source.repository,
+                            "memory_input_digest": revision,
+                            "request": {"title": f"Review patterns · {source.repository} · {source.actor}"},
+                        },
+                    ),
+                    memory_job=True,
+                )
+            )
+        return jobs
+
+    def _reviewer(self, task: AgentTask) -> ReviewerInput | None:
+        sources = self.memory.reviewer_inputs(task.memory, task.metadata["repository"])
+        return next((s for s in sources if s.key == task.metadata["reviewer_key"]), None)
 
     async def rebuild_memory(self, source_task_id: str, *, fresh: bool = False) -> AgentTask:
         """Explicitly retry maintenance, preserving failed attempts and committed checkpoints."""
@@ -308,8 +338,6 @@ class MemoryPlugin:
         if result.status is not TaskStatus.COMPLETED or source.memory.write_domain is None:
             raise ValueError("memory source must be completed with a maintenance audience")
         access = MemoryAccess((source.memory.write_domain,), source.memory.write_domain)
-        contexts = await to_thread.run_sync(self.host.store.memory_source_contexts, source.memory.write_domain)
-        await to_thread.run_sync(self.memory.bind_source_contexts, access, contexts)
         checkpoint = await to_thread.run_sync(
             self.memory.source_state, access, source.context_key, source.context_generation
         )
@@ -322,7 +350,7 @@ class MemoryPlugin:
             metadata = {
                 "memory_rebuild_id": task_id,
                 "memory_expected_source_revision": checkpoint.revision if checkpoint else None,
-                "memory_expected_summary_revision": snapshot.summary.revision if snapshot.summary else None,
+                "memory_expected_knowledge_revision": snapshot.knowledge.revision if snapshot.knowledge else None,
             }
         pending = await self._pending_memory_sources(source, None if fresh else checkpoint)
         kind = "memory_extraction" if pending else "memory_consolidation"
@@ -334,7 +362,7 @@ class MemoryPlugin:
         return task
 
     async def rebuild_all_memory(self, *, fresh: bool = False) -> list[AgentTask]:
-        """Backfill one summary per existing source context, without re-reading native history."""
+        """Extract knowledge per existing source context, without re-reading native history."""
         if not self.host.config.memory.enabled or not self.host.config.memory.consolidate:
             raise ValueError("background memory is disabled")
         if fresh:
@@ -344,7 +372,6 @@ class MemoryPlugin:
         for domain in await to_thread.run_sync(self.memory.list_domains):
             access = MemoryAccess((domain,), domain)
             contexts = await to_thread.run_sync(self.host.store.memory_source_contexts, domain)
-            await to_thread.run_sync(self.memory.bind_source_contexts, access, contexts)
             latest = {}
             sources = await to_thread.run_sync(functools.partial(self.memory.list_sources, access, include_empty=True))
             for source in sources:
@@ -447,14 +474,22 @@ class MemoryPlugin:
             records = await provider(source, result.updated_at)
             points = [Participation(**record["participation"]) for record in records if "participation" in record]
             if points:
-                await to_thread.run_sync(self.memory.record_participation, source.memory, source.context_key, points)
+                await to_thread.run_sync(
+                    functools.partial(
+                        self.memory.record_participation,
+                        source.memory,
+                        source.context_key,
+                        points,
+                        author=source.metadata.get("pull_request_author", ""),
+                    )
+                )
             evidence.extend(records)
         return evidence_chunks(source.task_id, source.prompt, evidence)
 
     async def prepare_task(self, task: AgentTask) -> AgentTask:
+        if task.kind == "memory_reviewer":
+            return task
         source = await self._memory_source(task)
-        contexts = await to_thread.run_sync(self.host.store.memory_source_contexts, source.memory.write_domain)
-        await to_thread.run_sync(self.memory.bind_source_contexts, task.memory, contexts)
         if task.kind == "memory_extraction":
             checkpoint = await to_thread.run_sync(
                 self._memory_service(task).source_state, task.memory, source.context_key, source.context_generation
@@ -467,7 +502,15 @@ class MemoryPlugin:
             )
             digest = snapshot.input_digest
         policy = self._memory_policy(source)
-        policy_digest = input_digest([MEMORY_PROMPT_VERSION, policy.extraction, policy.summary])
+        policy_digest = input_digest(
+            [
+                MEMORY_PROMPT_VERSION,
+                self.host.config.memory.language,
+                policy.extraction,
+                policy.summary,
+                policy.audiences,
+            ]
+        )
         prior_policy = task.metadata.get("memory_policy_digest")
         if prior_policy is not None and prior_policy != policy_digest:
             raise MemoryConflict("memory policy changed; start a fresh rebuild")
@@ -485,6 +528,12 @@ class MemoryPlugin:
 
     async def receipt(self, task: AgentTask) -> dict[str, str] | None:
         digest = task.metadata["memory_input_digest"]
+        if task.kind == "memory_reviewer":
+            source = await to_thread.run_sync(self._reviewer, task)
+            language = self.host.config.memory.language
+            if not source or source.revision(language) != digest:
+                return {"status": "superseded"}
+            return {"reviewer_key": source.key, "revision": digest} if source.current(language) else None
         if task.kind == "memory_extraction":
             source = await self._memory_source(task)
             checkpoint = await to_thread.run_sync(
@@ -509,28 +558,14 @@ class MemoryPlugin:
             self._memory_service(task).snapshot_context, task.memory, source.context_key, source.context_generation
         )
         if snapshot.input_digest != digest:
-            raise MemoryConflict("summary inputs changed before execution")
-        summary = snapshot.summary
-        if summary is not None and summary.input_digest == digest:
-            await self._publish_memory_rebuild(task)
-            return {"summary_id": summary.id, "revision": summary.revision}
-        if not snapshot.sources:
-            summary = await to_thread.run_sync(
-                functools.partial(
-                    self._memory_service(task).publish_summary,
-                    task.memory,
-                    source.context_key,
-                    source.context_generation,
-                    body="",
-                    source_ids=[],
-                    source_revisions=snapshot.source_revisions,
-                    input_digest=digest,
-                    expected_revision=summary.revision if summary is not None else None,
-                )
-            )
-            await self._publish_memory_rebuild(task)
-            return {"summary_id": summary.id, "revision": summary.revision}
-        return None
+            raise MemoryConflict("knowledge inputs changed before execution")
+        batch = snapshot.knowledge
+        if batch is None or batch.stale:
+            if snapshot.sources:
+                return None
+            batch = await to_thread.run_sync(self._memory_service(task).publish_knowledge, task.memory, snapshot, ())
+        await self._publish_memory_rebuild(task)
+        return {"knowledge_id": batch.id, "revision": batch.revision}
 
     async def _run_memory_turn(
         self,
@@ -610,6 +645,7 @@ class MemoryPlugin:
                     source_order=last.source_order,
                     body_target_chars=self.host.config.memory.source_body_target_chars,
                     policy=last.policy,
+                    language=self.host.config.memory.language,
                 ),
                 on_started=on_started,
                 output_schema=self._source_summary_output.model_json_schema(),
@@ -642,8 +678,35 @@ class MemoryPlugin:
             cursor = end
         return result, checkpoint
 
+    async def _run_profile(
+        self, task: AgentTask, backend: ExecutionBackend, cwd: Path, on_started: ExecutionStarted
+    ) -> RunResult:
+        source = await to_thread.run_sync(self._reviewer, task)
+        language = self.host.config.memory.language
+        if not source or source.revision(language) != task.metadata["memory_input_digest"]:
+            raise MemoryConflict("reviewer inputs changed before extraction")
+        last = None
+
+        async def generate(prompt, schema):
+            nonlocal last
+            last = await self._run_memory_turn(
+                task, backend, cwd=cwd, prompt=prompt, on_started=on_started, output_schema=schema
+            )
+            if not await to_thread.run_sync(self.host.store.task_is_active, task.task_id):
+                raise asyncio.CancelledError
+            return last.final_message
+
+        record = await distill(source, language, generate)
+        assert last is not None
+        await to_thread.run_sync(self.memory.publish_reviewer, task.memory, source, record)
+        return last.model_copy(
+            update={"final_message": json.dumps({"reviewer_key": source.key, "revision": source.revision(language)})}
+        )
+
     async def run_job(self, task: AgentTask, backend, cwd: Path, on_started):
         """Models propose bounded JSON; only service-owned code can commit it."""
+        if task.kind == "memory_reviewer":
+            return await self._run_profile(task, backend, cwd, on_started)
         assert task.execution is not None
         if task.kind == "memory_extraction":
             source = await self._memory_source(task)
@@ -683,57 +746,48 @@ class MemoryPlugin:
             self._memory_service(task).snapshot_context, task.memory, source.context_key, source.context_generation
         )
         if snapshot.input_digest != task.metadata["memory_input_digest"]:
-            raise MemoryConflict("summary sources changed before consolidation")
-        draft, pending = summary_inputs(snapshot)
-        for batch in source_chunks(pending):
+            raise MemoryConflict("knowledge sources changed before consolidation")
+        policy = self._memory_policy(source)
+        draft = KnowledgeOutput(items=[])
+        for batch in source_chunks(snapshot.sources):
             feedback = None
             for attempt in range(2):
                 result = await self._run_memory_turn(
                     task,
                     backend,
                     cwd=cwd,
-                    prompt=summary_prompt(
+                    prompt=knowledge_prompt(
                         draft,
                         batch,
                         context_key=source.context_key,
-                        context_generation=source.context_generation,
-                        size_feedback=feedback,
-                        policy=self._memory_policy(source),
+                        language=self.host.config.memory.language,
+                        policy=policy,
+                        feedback=feedback,
                     ),
                     on_started=on_started,
-                    output_schema=ContextSummaryOutput.model_json_schema(),
+                    output_schema=KnowledgeOutput.model_json_schema(),
                 )
                 if not await to_thread.run_sync(self.host.store.task_is_active, task.task_id):
                     raise asyncio.CancelledError
-                proposed = ContextSummaryOutput.model_validate_json(result.final_message)
                 try:
-                    # Every published summary ID is 32 ASCII characters; validate its exact wrapper cost.
-                    validate_summary_block("0" * 32, proposed.body)
-                except SummaryTooLarge as exc:
+                    proposed = KnowledgeOutput.model_validate_json(result.final_message)
+                    proposed.validate_audiences(policy.audiences)
+                except ValueError:
                     if attempt:
                         raise
-                    feedback = f"The previous proposal was rejected: {exc}. Rewrite it substantially more concisely."
+                    feedback = "Use shorter, distinct subjects, allowed audiences and valid fields. Omit memory links."
                 else:
+                    draft = proposed
                     break
-            permitted = set(draft.source_ids) | {item["id"] for item in batch}
-            if not set(proposed.source_ids) <= permitted:
-                raise ValueError("summary cites a source not supplied to this consolidation step")
-            draft = proposed
-        summary = await to_thread.run_sync(
-            functools.partial(
-                self._memory_service(task).publish_summary,
-                task.memory,
-                source.context_key,
-                source.context_generation,
-                **draft.model_dump(),
-                source_revisions=snapshot.source_revisions,
-                input_digest=snapshot.input_digest,
-                expected_revision=snapshot.summary.revision if snapshot.summary is not None else None,
-            )
+        knowledge = await to_thread.run_sync(
+            self._memory_service(task).publish_knowledge,
+            task.memory,
+            snapshot,
+            draft.items,
         )
         await self._publish_memory_rebuild(task)
         return result.model_copy(
-            update={"final_message": json.dumps({"summary_id": summary.id, "revision": summary.revision})}
+            update={"final_message": json.dumps({"knowledge_id": knowledge.id, "revision": knowledge.revision})}
         )
 
     def tools(self) -> tuple[ToolSpec[Any], ...]:
@@ -741,7 +795,7 @@ class MemoryPlugin:
             ToolSpec(
                 "memory.search",
                 "Search only authorized memory with BM25 keyword ranking. Use specific terms, then memory.read "
-                "for full evidence and cited sources. Memory tools are read-only; the service maintains summaries.",
+                "for full evidence and cited sources. Memory tools are read-only; the service maintains knowledge.",
                 MemorySearch,
                 self._memory_search,
                 self._memory_available,
@@ -772,7 +826,8 @@ class MemoryPlugin:
         )
 
     def _memory_available(self, task: AgentTask) -> bool:
-        return self.host.config.memory.enabled and bool(task.memory.read_domains)
+        config = self.host.config.memory
+        return config.enabled and bool(task.memory.read_domains and config.profile(task.kind).read)
 
     async def _memory_search(self, task: AgentTask, request: MemorySearch) -> list[dict[str, Any]]:
         maximum = self.host.config.memory.max_results_per_search
@@ -812,7 +867,13 @@ class MemoryPlugin:
         return await to_thread.run_sync(self.memory.describe, task.memory)
 
     async def context(self, task: AgentTask) -> MemoryContext:
-        summaries = []
-        if self._memory_available(task):
-            summaries = await to_thread.run_sync(self.memory.list_summaries, task.memory)
-        return build_memory_context(task, summaries, enabled=self.host.config.memory.enabled)
+        profile = self.host.config.memory.profile(task.kind)
+        if not self._memory_available(task) or not profile.max_tokens:
+            return MemoryContext("", (), (), 0)
+
+        def recall() -> MemoryContext:
+            repository, _ = reviewer_scope(task, profile)
+            reviewers = self.memory.reviewer_profiles(task.memory, repository) if repository else []
+            return build_memory_context(task, self.memory.knowledge_batches(task.memory), profile, reviewers)
+
+        return await to_thread.run_sync(recall)

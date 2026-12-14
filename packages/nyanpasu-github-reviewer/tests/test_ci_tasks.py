@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import importlib
+import json
+import subprocess
 from unittest.mock import Mock
 
 import pytest
+from gh_slate.cli import build_parser
 
 from nyanpasu.config import NyanpasuConfig
 from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskAction
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride
 from nyanpasu_github_reviewer.ci import CIFailure, CISnapshot
+from nyanpasu_github_reviewer.ci_dashboard import apply_ci_patch, read_review_dashboard
 from nyanpasu_github_reviewer.models import (
     GitHubReviewerConfig,
     PullRequestRef,
@@ -110,6 +114,29 @@ def event_task(plugin, pr, trigger="ci_changed", task_id="ci-1"):
     return task.model_copy(update={"execution": plugin.runtime.config.resolve_execution(task.kind)})
 
 
+def test_slate_reads_a_dashboard_without_ci_and_previews_at_its_revision(ci_plugin, monkeypatch):
+    _, pr = ci_plugin
+    config = GitHubReviewerConfig(github_login="review-bot")
+    board = {"status": "valid", "revision": 7, "url": pr.url + "#issuecomment-1", "data": {"status": "approved"}}
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, json.dumps(board), ""))
+    monkeypatch.setattr(subprocess, "run", run)
+    parser = build_parser()
+
+    assert read_review_dashboard(config, pr) == board
+    argv = run.call_args.args[0]
+    view = parser.parse_args(argv[argv.index("view") :])
+    assert set(view.json.split(",")) == set(board)
+    assert view.controller == "review-bot" and view.target == pr.url
+
+    patch = [{"op": "test", "path": "/status", "value": "approved"}]
+    apply_ci_patch(config, pr, board["revision"], patch, preview=True)
+    argv = run.call_args.args[0]
+    preview = parser.parse_args(argv[argv.index("apply") :])
+    assert preview.json and preview.dry_run and not preview.full
+    assert preview.if_revision == 7 and preview.patch == "-"
+    assert json.loads(run.call_args.kwargs["input"]) == patch
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("failed", [False, True])
 async def test_ci_followup_refreshes_current_state_without_building_review_inventory(ci_plugin, monkeypatch, failed):
@@ -134,7 +161,7 @@ async def test_ci_followup_refreshes_current_state_without_building_review_inven
     assert queued.steer_key
     assert prepared.steer_key is None  # A dedicated CI turn cannot accept incoming code review requests.
     if failed:
-        assert prepared.prompt == queued.prompt and "ci-refresh" in prepared.prompt
+        assert prepared.prompt == queued.prompt
         assert "Powered by" not in prepared.prompt
     assert prepared.context_key == queued.context_key == "github:owner/repo#1"
     assert prepared.kind == "github_reviewer.review"
@@ -349,6 +376,7 @@ async def test_ci_child_pins_failed_executions_and_uses_configured_fast_model_wi
     assert "review_scope" not in parent.metadata
     assert request.prompt in prepared.prompt
     assert request.prompt not in prepared.developer_instructions
+    assert json.loads(prepared.prompt.splitlines()[-1]) == prepared.inputs["ci_snapshot"]
 
 
 @pytest.mark.anyio

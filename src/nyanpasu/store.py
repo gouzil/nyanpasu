@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from nyanpasu_memory.store import MemoryAccess
+
 from nyanpasu.models import (
     AgentContext,
     AgentTask,
@@ -262,6 +264,8 @@ class StateStore:
             original = AgentTask.model_validate(json.loads(parent["task_json"]))
             original_request = request
             request = prepared or request
+            inputs = dict(request.inputs)
+            query = inputs.pop("memory_query", None) if prepared else None
             workspace = original.workspace
             if request.revision is not None:
                 if workspace is None:
@@ -278,14 +282,15 @@ class StateStore:
                 kind=request.kind,
                 execution_override=request.execution,
                 execution=execution,
-                memory=original.memory if request.memory_enabled else type(original.memory)(),
+                memory=MemoryAccess(original.memory.read_domains if request.memory_enabled else ()),
                 developer_instructions=request.developer_instructions,
                 workspace=workspace,
                 workspace_mode=request.workspace_mode,
                 spawned_by_task_id=parent_id,
                 metadata={
                     "purpose": request.purpose,
-                    "inputs": request.inputs,
+                    "inputs": inputs,
+                    **({"memory_query": query} if query is not None else {}),
                     "request": {"title": request.purpose},
                     "source_plugin_id": original.metadata.get("plugin_id", original.metadata.get("source_plugin_id")),
                 },
@@ -706,7 +711,7 @@ class StateStore:
                     coalesce((SELECT min(started_at) FROM task_turns t WHERE t.task_id=r.task_id),created_at) AS source_order
                 FROM task_runs r WHERE spawned_by_task_id IS NULL
                     AND json_extract(task_json,'$.memory.write_domain')=?
-                    AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation')""",
+                    AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation','memory_reviewer')""",
                 (domain,),
             ).fetchall()
         return {row["task_id"]: (row["context_key"], row["context_generation"], row["source_order"]) for row in rows}
@@ -722,7 +727,7 @@ class StateStore:
                             r.created_at) AS source_order
                     FROM task_runs r WHERE r.spawned_by_task_id IS NULL AND r.coalesced_into IS NULL
                         AND r.status='completed' AND r.action='run'
-                        AND json_extract(r.task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation')
+                        AND json_extract(r.task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation','memory_reviewer')
                 )
                 SELECT source.task_json FROM contributions source JOIN contributions target
                     ON target.task_id=? AND source.domain=target.domain
@@ -746,7 +751,7 @@ class StateStore:
                     ) AS position
                     FROM task_runs r WHERE spawned_by_task_id IS NULL AND action='run' AND status='completed'
                         AND json_extract(task_json,'$.memory.write_domain') IS NOT NULL
-                        AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation')
+                        AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation','memory_reviewer')
                         AND EXISTS (SELECT 1 FROM task_turns t WHERE t.task_id=r.task_id)
                 )
                 SELECT source.task_json FROM contributions source WHERE position=1

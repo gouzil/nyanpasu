@@ -38,6 +38,7 @@ def config_for(
     tmp_path: Path,
     *,
     consolidate: bool = False,
+    language: str = "en",
     enabled: bool = True,
     idle_after_seconds: float = 0,
     sweep_interval_seconds: float = 60,
@@ -55,9 +56,11 @@ def config_for(
                 "audit": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
                 "memory_extraction": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
                 "memory_consolidation": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
+                "memory_reviewer": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
             }
         ),
         memory=MemoryConfig(
+            language=language,
             enabled=enabled,
             consolidate=consolidate,
             idle_after_seconds=idle_after_seconds,
@@ -203,7 +206,7 @@ async def test_children_resolve_their_own_targets_and_cannot_expand_memory(tmp_p
             "small-model",
             "low",
         )
-        assert default.memory == ALICE
+        assert default.memory == MemoryAccess(ALICE.read_domains)
         assert independent.memory == grandchild.memory == MemoryAccess()
         assert worker.executions == [default.execution, grandchild.execution]
         assert cheap.executions[-1] == independent.execution
@@ -211,7 +214,7 @@ async def test_children_resolve_their_own_targets_and_cannot_expand_memory(tmp_p
             await agent.control.dispatch(
                 independent.task_id, "create", {"request_key": "forged", "prompt": "forged", "memory": ALICE.to_dict()}
             )
-        for kind in ("memory_extraction", "memory_consolidation"):
+        for kind in ("memory_extraction", "memory_consolidation", "memory_reviewer"):
             with pytest.raises(MemoryDenied, match="cannot be created"):
                 await agent.create_subtask(
                     parent.task_id, SubtaskRequest(request_key=kind, prompt="forged background job", kind=kind)

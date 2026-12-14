@@ -121,7 +121,7 @@ class AgentService:
         return await self.memory_plugin.wait_for_memory(task_id)
 
     async def startup(self) -> None:
-        await self.memory_plugin.migrate()
+        await to_thread.run_sync(self.memory.validate_format)
         # A failed or interrupted cleanup remains closing and must be retried.
         closing = await to_thread.run_sync(self.store.closing_contexts)
         keys = {scope.context_key for scope in closing}
@@ -436,7 +436,10 @@ class AgentService:
             elif await self._retry_capacity_error(task, exc):
                 raise _RetryScheduled from exc
             else:
-                await to_thread.run_sync(self.store.mark_task_failed, task.task_id, f"{exc}\n{traceback.format_exc()}")
+                summary = traceback.format_exception_only(exc)[0].strip()
+                await to_thread.run_sync(
+                    self.store.mark_task_failed, task.task_id, f"{summary}\n{traceback.format_exc()}"
+                )
                 await self._stop_descendants(task.task_id)
                 if task.kind in MEMORY_TASK_KINDS:
                     await self.memory_plugin.archive_sessions(task)

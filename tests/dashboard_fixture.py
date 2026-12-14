@@ -9,7 +9,9 @@ from typing import Any
 
 from fastapi import APIRouter
 from nyanpasu_memory.context import build_memory_context
-from nyanpasu_memory.store import MemoryAccess, MemoryService
+from nyanpasu_memory.knowledge import KnowledgePoint
+from nyanpasu_memory.reviewers import ProposedPattern, ReviewerDraft
+from nyanpasu_memory.store import MemoryAccess, MemoryService, Participation
 from pydantic import SecretStr
 
 from nyanpasu.agent import AgentService
@@ -166,7 +168,44 @@ def fixture_app():
     )
     memory = MemoryService(config.memory_dir)
     public_access = MemoryAccess(("public",), "public")
-    first = memory.checkpoint_source(
+    for number in [1, 2]:
+        memory.record_participation(
+            public_access,
+            f"github:demo/repo#{number}",
+            [
+                Participation(
+                    "demo/repo",
+                    "Ada",
+                    "inline comment",
+                    "lib/leases.py",
+                    "verify lease release",
+                    "2026-12-04T05:00:00Z",
+                    f"https://github.com/demo/repo/pull/{number}#discussion_r{number}",
+                )
+            ],
+            author="Lin",
+        )
+    (source,) = memory.reviewer_inputs(public_access)
+    draft = ReviewerDraft(
+        items=[
+            ProposedPattern(
+                subject="租约释放",
+                applies_to="长时间任务提前结束时",
+                body="确认任务取消后也会释放租约。",
+                topics=["leases", "cancellation"],
+                evidence=[1, 2],
+            ),
+            ProposedPattern(
+                subject="并发更新",
+                applies_to="同时写入时",
+                body="检查更新是否可能丢失。",
+                topics=["concurrency"],
+                evidence=[1],
+            ),
+        ]
+    )
+    memory.publish_reviewer(public_access, source, source.record("zh-CN", draft))
+    memory.checkpoint_source(
         public_access,
         "fixture-task",
         context_key="demo:transcript",
@@ -191,15 +230,19 @@ def fixture_app():
         sources=("tool:runtime:lease-result",),
     )
     snapshot = memory.snapshot_context(public_access, "demo:transcript", 1)
-    memory.publish_summary(
+    memory.publish_knowledge(
         public_access,
-        "demo:transcript",
-        1,
-        body=f"Start with the [Python source summary](memory:{first.id}) for test evidence.",
-        source_ids=list(snapshot.source_revisions),
-        source_revisions=snapshot.source_revisions,
-        input_digest=snapshot.input_digest,
-        expected_revision=None,
+        snapshot,
+        [
+            KnowledgePoint(
+                subject="Python testing",
+                body="Start with the Python source summary for test evidence.",
+                topics=["python"],
+                symbols=["pytest"],
+                paths=["tests/example.py"],
+                audience="project",
+            )
+        ],
     )
     if token:
         for domain, title, body, topic, summary in (
@@ -220,7 +263,7 @@ def fixture_app():
         ):
             private_access = MemoryAccess((domain,), domain)
             context_key = "demo:transcript" if domain == "private:fixture" else "demo:other"
-            private = memory.checkpoint_source(
+            memory.checkpoint_source(
                 private_access,
                 "fixture-task" if domain == "private:fixture" else "fixture-other",
                 context_key=context_key,
@@ -233,21 +276,22 @@ def fixture_app():
                 sources=("tool:private:confirmed-result",),
             )
             snapshot = memory.snapshot_context(private_access, context_key, 1)
-            memory.publish_summary(
+            memory.publish_knowledge(
                 private_access,
-                context_key,
-                1,
-                body=f"{summary}: [read the authorized source](memory:{private.id}).",
-                source_ids=[private.id],
-                source_revisions=snapshot.source_revisions,
-                input_digest=snapshot.input_digest,
-                expected_revision=None,
+                snapshot,
+                [
+                    KnowledgePoint(
+                        subject=summary, body=summary, topics=[topic], symbols=[], paths=[], audience="default"
+                    )
+                ],
             )
     state.bind_task_execution(
         task.task_id,
         "fixture-thread",
         "fixture-turn",
-        memory_context=asdict(build_memory_context(task, memory.list_summaries(task.memory))),
+        memory_context=asdict(
+            build_memory_context(task, memory.knowledge_batches(task.memory), config.memory.profile(task.kind))
+        ),
     )
     items: list[dict[str, Any]] = [
         {

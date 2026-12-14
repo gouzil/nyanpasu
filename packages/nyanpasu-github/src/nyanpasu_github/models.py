@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nyanpasu_memory.store import MemoryAccess
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from nyanpasu.config import EnvCommand
 from nyanpasu.environment import resolve_env_value
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class GitHubModel(BaseModel):
@@ -142,6 +145,8 @@ class PullRequestRef(GitHubModel):
     draft: bool
     base_sha: str = ""
     stack: PullRequestStackRef | None = None
+    author_login: str = ""
+    requested_reviewers: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -168,6 +173,12 @@ class PullRequestRef(GitHubModel):
             head_sha=str(data["head"]["sha"]),
             state=str(data.get("state", "open")).lower(),
             draft=bool(data.get("draft", False)),
+            author_login=(data.get("user") or {}).get("login") or "",
+            requested_reviewers=tuple(
+                user["login"]
+                for user in data.get("requested_reviewers") or []
+                if user.get("type", "User") == "User" and user.get("login")
+            ),
             stack=PullRequestStackRef(number=stack["number"], base_ref=stack["base"]["ref"]) if stack else None,
         )
 
@@ -178,13 +189,15 @@ class PullRequestRef(GitHubModel):
             "html_url": self.url,
             "state": self.state,
             "draft": self.draft,
+            "user": {"login": self.author_login},
+            "requested_reviewers": [{"login": name, "type": "User"} for name in self.requested_reviewers],
             "base": {"ref": self.base_ref, "sha": self.base_sha},
             "head": {"ref": self.head_ref, "sha": self.head_sha},
             "stack": {"number": self.stack.number, "base": {"ref": self.stack.base_ref}} if self.stack else None,
         }
 
 
-def repo_configs_from_settings(repos: dict[str, GitHubRepoSettings]) -> dict[str, GitHubRepoConfig]:
+def repo_configs_from_settings(repos: Mapping[str, GitHubRepoSettings]) -> dict[str, GitHubRepoConfig]:
     return {
         repo: GitHubRepoConfig(
             repo=repo,

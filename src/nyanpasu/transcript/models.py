@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from nyanpasu_memory.store import MemorySource, MemorySummary
+from nyanpasu_memory.knowledge import Knowledge
+from nyanpasu_memory.reviewers import ReviewerProfile
+from nyanpasu_memory.store import MemorySource
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from nyanpasu.targets import ExecutionTarget
@@ -330,9 +332,28 @@ class MemoryPage(ContractModel):
     domains: list[MemoryDomain]
     topics: list[MemoryTopic]
     items: list[MemorySourceSummary]
-    summary_count: int
-    summaries: list[MemorySummary]
+    knowledge: list[Knowledge]
+    knowledge_count: int
+    knowledge_matches: int
+    audiences: list[str]
+    language: str
     has_more: bool
+
+
+class ReviewerPage(ContractModel):
+    items: list[ReviewerProfile]
+
+
+class ReviewerUse(ContractModel):
+    task_id: str
+    turn_id: str
+    started_at: str
+    revision: str
+    reason: str
+
+
+class ReviewerUses(ContractModel):
+    items: list[ReviewerUse]
 
 
 class MemoryInjectionSelection(ContractModel):
@@ -435,4 +456,6 @@ class TranscriptContract(ContractModel):
     memory: MemoryPage
     memory_source: MemorySource
     memory_injections: MemoryInjectionPage
+    reviewers: ReviewerPage
+    reviewer_uses: ReviewerUses
     model_usage: ModelUsageSnapshot
