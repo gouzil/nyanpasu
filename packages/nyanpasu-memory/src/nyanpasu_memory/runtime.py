@@ -480,7 +480,8 @@ class MemoryPlugin:
                         source.memory,
                         source.context_key,
                         points,
-                        author=source.metadata.get("pull_request_author", ""),
+                        author=source.metadata.get("pull_request_author")
+                        or source.metadata.get("merge_request_author", ""),
                     )
                 )
             evidence.extend(records)

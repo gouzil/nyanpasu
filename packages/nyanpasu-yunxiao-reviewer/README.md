@@ -74,7 +74,7 @@ When the setting is present, the reviewer instructions ask the root reviewer to 
 
 Codeup merge request details include `reviewers` with each reviewer's user ID, name, state, and review opinion. On the first poll the service baselines the current reviewer set. Active reviewers added later trigger a reviewer-perspective task; the requesting agent and merge request author are ignored. The prompt names the reviewer and asks the reviewer agent to examine the pinned diff from that reviewer's perspective using the supplied discussion and review opinion without speaking for them.
 
-This is a lightweight perspective pass, not a full reviewer-preference memory model. Codeup reviewer changes are detected by polling; there is no separate `review_requested` webhook event.
+The plugin also registers a `MemoryPolicy` for `yunxiao_reviewer.review`. Codeup comments and reviewer verdicts are supplied as memory evidence, and the core memory runtime distills reviewer profiles for recall. `reviewer_scope` limits explicit perspective tasks to the selected reviewer. Codeup reviewer changes are detected by polling; there is no separate `review_requested` webhook event. Since Codeup exposes the current reviewer summary rather than GitHub's formal review-event history, preference evidence is based on attributed comments and the current review opinion/time. Memory recall requires `[memory] enabled = true` (the default).
 
 ## Architecture projections
 

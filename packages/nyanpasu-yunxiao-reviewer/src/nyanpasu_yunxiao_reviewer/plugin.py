@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from loguru import logger
+from nyanpasu_memory.consolidation import MemoryPolicy
 
 from nyanpasu.control_tools import ToolSpec
 from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, TaskStatus, WorkspaceRef
@@ -42,11 +43,13 @@ from nyanpasu_yunxiao_reviewer.events import (
     repos_by_id,
     verify_webhook_token,
 )
+from nyanpasu_yunxiao_reviewer.memory_evidence import fetch_review_feedback
 from nyanpasu_yunxiao_reviewer.models import REVIEW_KIND, ReviewFinding, YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.poller import YunxiaoPoller
 from nyanpasu_yunxiao_reviewer.projection_runner import compare_projections, render_architecture_images
 from nyanpasu_yunxiao_reviewer.prompt import (
     INLINE_FINDINGS_FILE,
+    INSTRUCTIONS_DIR,
     build_review_instructions,
     build_review_prompt,
     ignored_prompt,
@@ -84,6 +87,48 @@ def _projection_context(results: dict[str, Any] | None) -> str:
 class YunxiaoReviewerPlugin:
     id = PLUGIN_ID
     config_model: type[BaseModel] | None = YunxiaoReviewerConfig
+
+    def memory_policies(self, config: BaseModel | dict[str, Any], runtime_config: Any) -> dict[str, MemoryPolicy]:
+        if not isinstance(config, YunxiaoReviewerConfig):
+            config = YunxiaoReviewerConfig.model_validate(config)
+        integration = yunxiao_integration_from_config(
+            runtime_config.integrations.get("yunxiao"), cwd=runtime_config.state_dir
+        )
+
+        async def evidence(source: AgentTask, cutoff: float) -> list[dict[str, Any]]:
+            raw = source.metadata.get("change_request")
+            if not isinstance(raw, dict):
+                return []
+            current = self.config or config
+            change = ChangeRequest.model_validate(raw)
+            settings = current.repos.get(change.repo)
+            if settings is None:
+                return []
+            client = self.client
+            if client is None:
+                client = CodeupClient(integration, runner=self.cli or YunxiaoCli(integration))
+            try:
+                live = await client.get_change_request(settings, change.iid)
+                comments = await client.list_comments(settings, change.iid)
+            except Exception:
+                logger.exception("yunxiao reviewer could not collect memory feedback for {}", change.key)
+                return []
+            return fetch_review_feedback(
+                live,
+                comments,
+                agent_login=current.agent_login,
+                agent_user_id=current.agent_user_id,
+                cutoff=cutoff,
+            )
+
+        return {
+            "yunxiao_reviewer.review": MemoryPolicy(
+                extraction=(INSTRUCTIONS_DIR / "memory-extraction.md").read_text(encoding="utf-8"),
+                summary=(INSTRUCTIONS_DIR / "memory-summary.md").read_text(encoding="utf-8"),
+                audiences=("yunxiao_reviewer.review", "yunxiao_reviewer.codenip"),
+                evidence_provider=evidence,
+            )
+        }
 
     def __init__(self) -> None:
         self.config: YunxiaoReviewerConfig | None = None
@@ -371,9 +416,22 @@ class YunxiaoReviewerPlugin:
                 "trigger_summary": trigger_summary,
                 "comment_id": comment_id,
                 "comment_body": comment_body,
+                "merge_request_author": change_request.author,
+                "reviewer_scope": self._reviewer_scope(change_request, reviewer),
                 **({"reviewer": reviewer.model_dump(mode="json")} if reviewer is not None else {}),
             },
         )
+
+    def _reviewer_scope(
+        self, change_request: ChangeRequest, selected: ChangeRequestReviewer | None = None
+    ) -> dict[str, Any]:
+        """Identify only the explicitly requested reviewer, matching the GitHub scope contract."""
+        names: list[str] = []
+        if selected is not None:
+            name = selected.name or selected.username or selected.user_id
+            if name:
+                names.append(name)
+        return {"repository": change_request.repo, "requested": names}
 
     async def prepare_task(
         self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
@@ -453,7 +511,13 @@ class YunxiaoReviewerPlugin:
             else:
                 if any(result.get("status") != "unmatched" for result in results.values()):
                     projection_results = results
-        metadata = {**task.metadata, "change_request": live.model_dump(mode="json")}
+        metadata = {
+            **task.metadata,
+            "change_request": live.model_dump(mode="json"),
+            "merge_request_author": live.author,
+            "reviewer_scope": self._reviewer_scope(live, reviewer),
+            "memory_query": "\n".join([live.title, live.description, *(item.path for item in live.changed_files)]),
+        }
         if projection_results is not None:
             metadata["review_projections"] = projection_results
         return task.model_copy(

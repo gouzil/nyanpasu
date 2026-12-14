@@ -757,3 +757,4 @@ async def test_prepare_reviewer_perspective_prompt(tmp_path: Path) -> None:
     assert "Requested reviewer perspective: Alice" in prepared.prompt
     assert "PASS" in prepared.prompt
     assert prepared.metadata["reviewer"]["name"] == "Alice"
+    assert prepared.metadata["reviewer_scope"]["requested"] == ["Alice"]

@@ -1,0 +1,1 @@
+Keep caller-visible contracts, mechanisms and limitations under project. Reserve yunxiao_reviewer.review for scoped human review guidance. Use yunxiao_reviewer.codenip only for evidenced distinctions that affect which checks apply. Never infer rule quality from frequency, silence or incomplete coverage.

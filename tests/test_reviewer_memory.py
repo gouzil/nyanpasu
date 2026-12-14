@@ -143,6 +143,7 @@ def test_requested_recall_is_topical_scoped_and_fair(tmp_path):
     assert not recall("Ada", kind="github_reviewer.codenip-rule").prompt
     assert not recall("Lin").prompt
     assert recall("Ada", kind="github_reviewer.codenip").selected
+    assert recall("Ada", kind="yunxiao_reviewer.review").selected
     assert recall("Ada", max_tokens=25).bytes <= 75
     profiles[:] = [
         p.model_copy(

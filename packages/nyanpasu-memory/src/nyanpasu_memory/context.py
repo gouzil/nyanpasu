@@ -55,9 +55,15 @@ def _fields(point: Knowledge) -> tuple[tuple[str, float], ...]:
 
 
 def reviewer_scope(task: AgentTask, profile: MemoryAgentConfig) -> tuple[str, tuple[str, ...]]:
-    if "self" not in profile.read or task.kind not in {"github_reviewer.review", "github_reviewer.codenip"}:
+    review_kinds = {
+        "github_reviewer.review",
+        "github_reviewer.codenip",
+        "yunxiao_reviewer.review",
+        "yunxiao_reviewer.codenip",
+    }
+    if "self" not in profile.read or task.kind not in review_kinds:
         return "", ()
-    metadata = task.metadata if task.kind == "github_reviewer.review" else task.metadata.get("inputs", {})
+    metadata = task.metadata if task.kind.endswith(".review") else task.metadata.get("inputs", {})
     scope = metadata.get("reviewer_scope") or {}
     return scope.get("repository", ""), tuple(name.casefold() for name in scope.get("requested", []))
 
