@@ -5,7 +5,7 @@ from string import Template
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, FlowCISnapshot
+    from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, ChangeRequestReviewer, FlowCISnapshot
     from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
 
 INSTRUCTIONS_DIR = Path(__file__).with_name("instructions")
@@ -59,6 +59,7 @@ def build_review_prompt(
     trigger_summary: str = "",
     comment_body: str = "",
     projection_context: str = "",
+    reviewer: ChangeRequestReviewer | None = None,
 ) -> str:
     lines = [
         f"Review {mr.repo} merge request !{mr.iid}: {mr.title}",
@@ -99,6 +100,16 @@ def build_review_prompt(
             lines.append("- none")
         lines.append("Flow CI:")
         lines.append(ci.render() if ci is not None else "- no matching Flow pipeline run")
+    if reviewer is not None:
+        identity = reviewer.name or reviewer.username or reviewer.user_id
+        lines.append(
+            f"Requested reviewer perspective: {identity} "
+            f"({reviewer.username or 'unknown username'}, {reviewer.review_opinion or 'no review opinion yet'})."
+        )
+        lines.append(
+            "Review the pinned diff from this reviewer's perspective using only the supplied review history. "
+            "Do not speak for them or claim their approval."
+        )
     if projection_context:
         lines.append(
             "Architecture projections (service-generated; generated images are attached to the review comment):"

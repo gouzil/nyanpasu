@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, YunxiaoRepoSettings
+from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, ChangeRequestReviewer, YunxiaoRepoSettings
 from nyanpasu_yunxiao_reviewer.events import comment_is_from_agent, comment_trigger
 
 if TYPE_CHECKING:
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 Submit = Callable[[ChangeRequest, str, str | None], Awaitable[dict]]
 SubmitComment = Callable[[ChangeRequest, ChangeRequestComment, str, str], Awaitable[dict]]
 SubmitCleanup = Callable[[YunxiaoRepoSettings, int], Awaitable[dict]]
+SubmitReviewer = Callable[[ChangeRequest, ChangeRequestReviewer, str], Awaitable[dict]]
 
 
 class YunxiaoPoller:
@@ -32,6 +33,7 @@ class YunxiaoPoller:
         *,
         submit_comment: SubmitComment | None = None,
         submit_cleanup: SubmitCleanup | None = None,
+        submit_reviewer: SubmitReviewer | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.config = config
@@ -40,6 +42,7 @@ class YunxiaoPoller:
         self.submit = submit
         self.submit_comment = submit_comment
         self.submit_cleanup = submit_cleanup
+        self.submit_reviewer = submit_reviewer
         self.sleep = sleep
         self._baselined_repos: set[str] = set()
 
@@ -103,6 +106,11 @@ class YunxiaoPoller:
         if not merge_request.head_sha:
             logger.warning("yunxiao poller found no head for repo={} iid={}", repo.repo, listed.iid)
             return
+        if self.submit_reviewer is not None:
+            try:
+                await self._poll_reviewers(repo, merge_request)
+            except Exception:
+                logger.exception("yunxiao poller could not poll reviewers repo={} iid={}", repo.repo, merge_request.iid)
         if self.config.poll_comments and self.submit_comment is not None:
             try:
                 await self._poll_comments(repo, merge_request)
@@ -154,6 +162,32 @@ class YunxiaoPoller:
             merge_request.head_sha[:12],
             trigger,
         )
+
+    async def _poll_reviewers(self, repo: YunxiaoRepoSettings, merge_request: ChangeRequest) -> None:
+        assert self.submit_reviewer is not None
+        for reviewer in self.store.new_reviewers(
+            repo=repo.repo, iid=merge_request.iid, reviewers=merge_request.reviewers
+        ):
+            if reviewer.state and reviewer.state.casefold() != "active":
+                self.store.record_reviewer(repo=repo.repo, iid=merge_request.iid, reviewer=reviewer)
+                continue
+            if self._is_agent_or_author(reviewer, merge_request):
+                self.store.record_reviewer(repo=repo.repo, iid=merge_request.iid, reviewer=reviewer)
+                continue
+            await self.submit_reviewer(merge_request, reviewer, "poll_reviewer")
+            self.store.record_reviewer(repo=repo.repo, iid=merge_request.iid, reviewer=reviewer)
+            logger.info(
+                "yunxiao poller submitted reviewer-perspective review repo={} iid={} reviewer={}",
+                repo.repo,
+                merge_request.iid,
+                reviewer.name or reviewer.username or reviewer.user_id,
+            )
+
+    def _is_agent_or_author(self, reviewer: ChangeRequestReviewer, merge_request: ChangeRequest) -> bool:
+        identities = {value.casefold() for value in (self.config.agent_login, merge_request.author) if value}
+        if self.config.agent_user_id and reviewer.user_id == self.config.agent_user_id:
+            return True
+        return reviewer.name.casefold() in identities or reviewer.username.casefold() in identities
 
     async def _poll_comments(self, repo: YunxiaoRepoSettings, merge_request: ChangeRequest) -> None:
         comments = await self.client.list_comments(repo, merge_request.iid, resolved=False)

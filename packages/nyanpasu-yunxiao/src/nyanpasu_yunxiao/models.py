@@ -146,6 +146,34 @@ class PatchSet(YunxiaoModel):
         )
 
 
+class ChangeRequestReviewer(YunxiaoModel):
+    user_id: str = ""
+    name: str = ""
+    username: str = ""
+    state: str = ""
+    has_commented: bool = False
+    has_reviewed: bool = False
+    review_opinion: str = ""
+    review_time: str = ""
+
+    @property
+    def key(self) -> str:
+        return self.user_id or self.username or self.name
+
+    @classmethod
+    def from_api(cls, data: dict[str, Any]) -> ChangeRequestReviewer:
+        return cls(
+            user_id=str(data.get("userId") or data.get("id") or ""),
+            name=str(data.get("name") or ""),
+            username=str(data.get("username") or ""),
+            state=str(data.get("state") or ""),
+            has_commented=bool(data.get("hasCommented", False)),
+            has_reviewed=bool(data.get("hasReviewed", False)),
+            review_opinion=str(data.get("reviewOpinionStatus") or ""),
+            review_time=str(data.get("reviewTime") or ""),
+        )
+
+
 class ChangeRequest(YunxiaoModel):
     repo: str
     repo_id: int
@@ -168,6 +196,7 @@ class ChangeRequest(YunxiaoModel):
     patch_set_id: str = ""
     base_patch_set_id: str = ""
     changed_files: tuple[ChangedFile, ...] = ()
+    reviewers: tuple[ChangeRequestReviewer, ...] = ()
 
     @property
     def key(self) -> str:
@@ -187,6 +216,9 @@ class ChangeRequest(YunxiaoModel):
         author = _dict(data.get("author"))
         last_commit = _dict(data.get("last_commit"))
         description = data.get("description")
+        reviewers = tuple(
+            ChangeRequestReviewer.from_api(item) for item in data.get("reviewers") or [] if isinstance(item, dict)
+        )
         return cls(
             repo=repo,
             repo_id=int(data.get("projectId") or data.get("target_project_id") or 0),
@@ -206,6 +238,7 @@ class ChangeRequest(YunxiaoModel):
             unresolved_comments=int(data.get("unResolvedCommentCount") or 0),
             head_sha=str(last_commit.get("id") or ""),
             base_sha=str(data.get("baseSha") or ""),
+            reviewers=reviewers,
         )
 
     def with_patch_sets(

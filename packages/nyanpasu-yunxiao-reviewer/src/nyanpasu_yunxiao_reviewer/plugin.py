@@ -19,6 +19,7 @@ from nyanpasu_yunxiao.instructions import instruction_documents_for_repo
 from nyanpasu_yunxiao.models import (
     ChangeRequest,
     ChangeRequestComment,
+    ChangeRequestReviewer,
     YunxiaoIntegrationConfig,
     YunxiaoRepoSettings,
     yunxiao_integration_from_config,
@@ -150,6 +151,7 @@ class YunxiaoReviewerPlugin:
                 self.submit_change_request,
                 submit_comment=self.submit_comment,
                 submit_cleanup=self.submit_cleanup,
+                submit_reviewer=self.submit_reviewer,
             )
             self.poller_task = asyncio.create_task(poller.run_forever())
             logger.info(
@@ -280,6 +282,24 @@ class YunxiaoReviewerPlugin:
         )
         return await self.runtime.submit(task)
 
+    async def submit_reviewer(
+        self,
+        change_request: ChangeRequest,
+        reviewer: ChangeRequestReviewer,
+        source: str,
+    ) -> dict[str, Any]:
+        assert self.runtime is not None
+        name = reviewer.name or reviewer.username or reviewer.user_id
+        task = self._task_for(
+            change_request,
+            source,
+            None,
+            trigger_kind="reviewer_perspective",
+            trigger_summary=f"Review requested from `{name}`.",
+            reviewer=reviewer,
+        )
+        return await self.runtime.submit(task)
+
     async def submit_comment(
         self,
         change_request: ChangeRequest,
@@ -322,12 +342,15 @@ class YunxiaoReviewerPlugin:
         trigger_summary: str = "",
         comment_id: str = "",
         comment_body: str = "",
+        reviewer: ChangeRequestReviewer | None = None,
     ) -> AgentTask:
         assert self.config is not None
         settings = self.config.repos[change_request.repo]
         head = change_request.head_sha or delivery_id or "unknown"
         dedupe_key = f"yunxiao:{change_request.repo}#{change_request.iid}@{head}"
-        if comment_id:
+        if reviewer is not None:
+            dedupe_key = f"{dedupe_key}:reviewer:{reviewer.key}"
+        elif comment_id:
             dedupe_key = f"{dedupe_key}:comment:{comment_id}"
         elif source == "ci_changed" and delivery_id:
             dedupe_key = f"{dedupe_key}:ci:{delivery_id}"
@@ -348,6 +371,7 @@ class YunxiaoReviewerPlugin:
                 "trigger_summary": trigger_summary,
                 "comment_id": comment_id,
                 "comment_body": comment_body,
+                **({"reviewer": reviewer.model_dump(mode="json")} if reviewer is not None else {}),
             },
         )
 
@@ -399,6 +423,8 @@ class YunxiaoReviewerPlugin:
         trigger = str(task.metadata.get("trigger") or "")
         trigger_summary = str(task.metadata.get("trigger_summary") or "")
         comment_body = str(task.metadata.get("comment_body") or "")
+        raw_reviewer = task.metadata.get("reviewer")
+        reviewer = ChangeRequestReviewer.model_validate(raw_reviewer) if isinstance(raw_reviewer, dict) else None
         projection_results: dict[str, Any] | None = None
         if (
             settings.projections is not None
@@ -444,6 +470,7 @@ class YunxiaoReviewerPlugin:
                     trigger_summary=trigger_summary,
                     comment_body=comment_body,
                     projection_context=_projection_context(projection_results),
+                    reviewer=reviewer,
                 ),
                 "developer_instructions": build_review_instructions(self.config, live),
                 "instruction_docs": instruction_documents_for_repo(

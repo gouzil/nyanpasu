@@ -4,7 +4,14 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from nyanpasu_yunxiao.models import ChangeRequest, ChangeRequestComment, FlowCISnapshot, FlowJob, PatchSet
+from nyanpasu_yunxiao.models import (
+    ChangeRequest,
+    ChangeRequestComment,
+    ChangeRequestReviewer,
+    FlowCISnapshot,
+    FlowJob,
+    PatchSet,
+)
 from nyanpasu_yunxiao_reviewer.models import YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.poller import YunxiaoPoller
 from nyanpasu_yunxiao_reviewer.store import YunxiaoReviewerStore
@@ -259,3 +266,51 @@ async def test_poller_cleans_up_a_merge_request_that_disappeared(tmp_path: Path)
 
     assert cleaned == [7]
     assert store.heads("org/proj/repo") == []
+
+
+@pytest.mark.anyio
+async def test_poller_baselines_then_submits_new_reviewer_perspective(tmp_path: Path) -> None:
+    first = ChangeRequestReviewer(user_id="u1", name="alice", username="alice", state="active")
+    second = ChangeRequestReviewer(user_id="u2", name="bob", username="bob", state="active")
+    client = FakeClient(make_mr("head-1").model_copy(update={"reviewers": (first,)}))
+    store = YunxiaoReviewerStore(tmp_path / "state.db")
+    submitted: list[str] = []
+
+    async def submit(change_request: ChangeRequest, source: str, delivery_id: str | None = None) -> dict[str, Any]:
+        return {"accepted": True}
+
+    async def submit_reviewer(
+        change_request: ChangeRequest, reviewer: ChangeRequestReviewer, source: str
+    ) -> dict[str, Any]:
+        submitted.append(reviewer.name)
+        return {"accepted": True}
+
+    config = make_config(tmp_path).model_copy(update={"agent_user_id": "bot-id", "agent_login": "bot"})
+    poller = YunxiaoPoller(
+        config,
+        cast("CodeupClient", client),
+        store,
+        submit,
+        submit_reviewer=submit_reviewer,
+    )
+
+    client.change_request = client.change_request.model_copy(update={"reviewers": ()})
+    await poller.run_cycle()
+    assert submitted == []
+
+    client.change_request = client.change_request.model_copy(update={"reviewers": (first,)})
+    await poller.run_cycle()
+    assert submitted == ["alice"]
+
+    client.change_request = client.change_request.model_copy(update={"reviewers": (first, second)})
+    await poller.run_cycle()
+
+    assert submitted == ["alice", "bob"]
+
+
+def test_comment_cursor_baselines_an_empty_mr(tmp_path: Path) -> None:
+    store = YunxiaoReviewerStore(tmp_path / "state.db")
+    comment = ChangeRequestComment(comment_id="c1", content="@bot /review", author="alice")
+
+    assert store.new_comments(repo="org/proj/repo", iid=7, comments=()) == []
+    assert store.new_comments(repo="org/proj/repo", iid=7, comments=(comment,)) == [comment]

@@ -43,6 +43,13 @@ class YunxiaoReviewerStore:
                     observed_at REAL NOT NULL,
                     PRIMARY KEY (repo, iid, comment_id)
                 );
+                CREATE TABLE IF NOT EXISTS yunxiao_reviewer_reviewers (
+                    repo TEXT NOT NULL,
+                    iid INTEGER NOT NULL,
+                    reviewer_key TEXT NOT NULL,
+                    observed_at REAL NOT NULL,
+                    PRIMARY KEY (repo, iid, reviewer_key)
+                );
                 """
             )
             columns = {row[1] for row in db.execute("PRAGMA table_info(yunxiao_reviewer_heads)")}
@@ -114,6 +121,11 @@ class YunxiaoReviewerStore:
             ).fetchall()
             known = {row[0] for row in rows}
             if not known:
+                db.execute(
+                    "INSERT OR IGNORE INTO yunxiao_reviewer_comments "
+                    "(repo, iid, comment_id, created_at, observed_at) VALUES (?, ?, '', '', ?)",
+                    (repo, iid, time.time()),
+                )
                 db.executemany(
                     "INSERT OR IGNORE INTO yunxiao_reviewer_comments "
                     "(repo, iid, comment_id, created_at, observed_at) VALUES (?, ?, ?, ?, ?)",
@@ -125,6 +137,36 @@ class YunxiaoReviewerStore:
                 )
                 return []
             return [comment for comment in comments if comment.comment_id and comment.comment_id not in known]
+
+    def new_reviewers(self, *, repo: str, iid: int, reviewers: tuple[Any, ...]) -> list[Any]:
+        """Return unseen reviewers; the first observation baselines existing reviewers."""
+        with closing(self._connect()) as db, db:
+            rows = db.execute(
+                "SELECT reviewer_key FROM yunxiao_reviewer_reviewers WHERE repo = ? AND iid = ?", (repo, iid)
+            ).fetchall()
+            known = {row[0] for row in rows}
+            if not known:
+                db.execute(
+                    "INSERT OR IGNORE INTO yunxiao_reviewer_reviewers (repo, iid, reviewer_key, observed_at) "
+                    "VALUES (?, ?, '', ?)",
+                    (repo, iid, time.time()),
+                )
+                db.executemany(
+                    "INSERT OR IGNORE INTO yunxiao_reviewer_reviewers (repo, iid, reviewer_key, observed_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(repo, iid, reviewer.key, time.time()) for reviewer in reviewers if getattr(reviewer, "key", "")],
+                )
+                return []
+            return [reviewer for reviewer in reviewers if reviewer.key and reviewer.key not in known]
+
+    def record_reviewer(self, *, repo: str, iid: int, reviewer: Any) -> None:
+        if not reviewer.key:
+            return
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "INSERT OR IGNORE INTO yunxiao_reviewer_reviewers (repo, iid, reviewer_key, observed_at) VALUES (?, ?, ?, ?)",
+                (repo, iid, reviewer.key, time.time()),
+            )
 
     def record_comment(self, *, repo: str, iid: int, comment: Any) -> None:
         if not comment.comment_id:

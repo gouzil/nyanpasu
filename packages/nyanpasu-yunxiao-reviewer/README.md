@@ -70,6 +70,12 @@ codenip_skill = "/absolute/path/to/skills/codenip/SKILL.md"
 
 When the setting is present, the reviewer instructions ask the root reviewer to dispatch one `purpose: codenip` coordinator per reviewed diff with `inputs.review_files` and `inputs.mr_body`. The coordinator selects up to eight rules from the installed index and calls `codenip-dispatch`; each selected rule becomes one `yunxiao_reviewer.codenip-rule` worker that decides applicability and returns findings, clean, or incomplete. The root reviewer verifies the aggregate and publishes supported advice with an `[RULE_ID]` marker. A Codenip gap does not block ordinary review coverage.
 
+## Reviewer perspectives
+
+Codeup merge request details include `reviewers` with each reviewer's user ID, name, state, and review opinion. On the first poll the service baselines the current reviewer set. Active reviewers added later trigger a reviewer-perspective task; the requesting agent and merge request author are ignored. The prompt names the reviewer and asks the reviewer agent to examine the pinned diff from that reviewer's perspective using the supplied discussion and review opinion without speaking for them.
+
+This is a lightweight perspective pass, not a full reviewer-preference memory model. Codeup reviewer changes are detected by polling; there is no separate `review_requested` webhook event.
+
 ## Architecture projections
 
 The optional Projections integration compares public declarations and architecture across the merge request range with the [Projections CLI](https://github.com/githubnext/projections). Install `projections` (and Chromium/FFmpeg when animations are enabled) for the service account. See [Projections dependencies](../../DEPENDENCIES/projections.md).

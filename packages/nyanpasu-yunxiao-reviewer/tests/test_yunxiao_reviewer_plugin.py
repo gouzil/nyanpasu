@@ -13,6 +13,7 @@ from nyanpasu_yunxiao.models import (
     ChangedFile,
     ChangeRequest,
     ChangeRequestComment,
+    ChangeRequestReviewer,
     FlowCISnapshot,
     FlowJob,
 )
@@ -733,3 +734,26 @@ async def test_post_process_uploads_architecture_projection_images(
         [str(image)],
         "review-images",
     )
+
+
+@pytest.mark.anyio
+async def test_prepare_reviewer_perspective_prompt(tmp_path: Path) -> None:
+    plugin, _ = await setup_plugin(tmp_path)
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    reviewer = ChangeRequestReviewer(
+        user_id="u1", name="Alice", username="alice", state="active", review_opinion="PASS"
+    )
+    task = plugin._task_for(
+        make_change_request(),
+        "poll_reviewer",
+        None,
+        trigger_kind="reviewer_perspective",
+        trigger_summary="Review requested from `Alice`.",
+        reviewer=reviewer,
+    )
+
+    prepared = await plugin.prepare_task(task, (), None)
+
+    assert "Requested reviewer perspective: Alice" in prepared.prompt
+    assert "PASS" in prepared.prompt
+    assert prepared.metadata["reviewer"]["name"] == "Alice"

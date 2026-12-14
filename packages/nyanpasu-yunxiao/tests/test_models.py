@@ -23,6 +23,16 @@ def test_change_request_from_api_normalizes_codeup_fields() -> None:
         "webUrl": "https://codeup.aliyun.com/org/repo/change/2597",
         "author": {"name": "Reviewer"},
         "updateTime": "2026-12-02T17:31:11+08:00",
+        "reviewers": [
+            {
+                "userId": "u1",
+                "name": "Alice",
+                "username": "alice",
+                "state": "active",
+                "hasReviewed": True,
+                "reviewOpinionStatus": "PASS",
+            }
+        ],
     }
 
     mr = ChangeRequest.from_api("org/repo", data)
@@ -32,6 +42,10 @@ def test_change_request_from_api_normalizes_codeup_fields() -> None:
     assert mr.description == "**body**"
     assert mr.source_repo_id == 5460192
     assert mr.author == "Reviewer"
+    assert mr.reviewers[0].user_id == "u1"
+    assert mr.reviewers[0].name == "Alice"
+    assert mr.reviewers[0].has_reviewed
+    assert mr.reviewers[0].review_opinion == "PASS"
     assert not mr.draft
 
 
