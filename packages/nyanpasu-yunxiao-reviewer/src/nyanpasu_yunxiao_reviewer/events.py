@@ -3,11 +3,14 @@ from __future__ import annotations
 import hmac
 import re
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import Field
 
 from nyanpasu_yunxiao.models import ChangeRequest, YunxiaoModel, YunxiaoRepoSettings
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 MERGE_REQUEST_HEADER = "Merge Request Hook"
 NOTE_HEADER = "Note Hook"
@@ -299,7 +302,7 @@ def _parse_note(
     )
 
 
-def repos_by_id(repos: dict[str, YunxiaoRepoSettings]) -> dict[int, YunxiaoRepoSettings]:
+def repos_by_id(repos: Mapping[str, YunxiaoRepoSettings]) -> dict[int, YunxiaoRepoSettings]:
     return {settings.repo_id: settings for settings in repos.values()}
 
 

@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from nyanpasu.instruction_docs import InstructionDocumentSettings
 from nyanpasu_yunxiao.models import YunxiaoRepoSettings
+from nyanpasu_yunxiao_reviewer.projections import RepoProjections  # noqa: TC001
 
 REVIEW_KIND = "yunxiao_reviewer.review"
 
@@ -14,10 +15,14 @@ class YunxiaoReviewerModel(BaseModel):
     model_config = ConfigDict(frozen=True)
 
 
+class YunxiaoReviewerRepoSettings(YunxiaoRepoSettings):
+    projections: RepoProjections | None = None
+
+
 class YunxiaoReviewerConfig(YunxiaoReviewerModel):
     model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
-    repos: dict[str, YunxiaoRepoSettings] = Field(default_factory=dict)
+    repos: dict[str, YunxiaoReviewerRepoSettings] = Field(default_factory=dict)
     agent_name: str = "Nyanpasu"
     agent_login: str | None = None
     agent_user_id: str | None = None
@@ -49,7 +54,7 @@ class YunxiaoReviewerConfig(YunxiaoReviewerModel):
 
     @field_validator("repos", mode="after")
     @classmethod
-    def _repo_keys(cls, value: dict[str, YunxiaoRepoSettings]) -> dict[str, YunxiaoRepoSettings]:
+    def _repo_keys(cls, value: dict[str, YunxiaoReviewerRepoSettings]) -> dict[str, YunxiaoReviewerRepoSettings]:
         return {str(key): settings.model_copy(update={"repo": str(key)}) for key, settings in value.items()}
 
     @property

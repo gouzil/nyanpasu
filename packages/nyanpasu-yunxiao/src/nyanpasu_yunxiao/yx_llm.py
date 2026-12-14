@@ -52,10 +52,18 @@ class YxLlm:
         body: str,
         *,
         reply_to: str | None = None,
+        images: list[str] | None = None,
+        image_branch: str | None = None,
     ) -> str:
+        if images and not image_branch:
+            raise YunxiaoCliError("image_branch is required when uploading comment images")
         args = ["mr", "comment", str(iid), "--repo", repo.repo, "--body", body]
         if reply_to:
             args.extend(["--reply-to", reply_to])
+        if image_branch:
+            args.extend(["--image-branch", image_branch])
+        for image in images or []:
+            args.extend(["--image", image])
         return self.run(args)
 
     def review_comment(
@@ -70,30 +78,37 @@ class YxLlm:
         to_patchset: str,
         body: str,
         resolved: bool = False,
+        images: list[str] | None = None,
+        image_branch: str | None = None,
     ) -> str:
-        return self.run(
-            [
-                "mr",
-                "review-comment",
-                str(iid),
-                "--repo",
-                repo.repo,
-                "--path",
-                path,
-                "--line",
-                str(line),
-                "--patchset",
-                patchset,
-                "--from-patchset",
-                from_patchset,
-                "--to-patchset",
-                to_patchset,
-                "--body",
-                body,
-                "--resolved",
-                "true" if resolved else "false",
-            ]
-        )
+        if images and not image_branch:
+            raise YunxiaoCliError("image_branch is required when uploading comment images")
+        args = [
+            "mr",
+            "review-comment",
+            str(iid),
+            "--repo",
+            repo.repo,
+            "--path",
+            path,
+            "--line",
+            str(line),
+            "--patchset",
+            patchset,
+            "--from-patchset",
+            from_patchset,
+            "--to-patchset",
+            to_patchset,
+            "--body",
+            body,
+            "--resolved",
+            "true" if resolved else "false",
+        ]
+        if image_branch:
+            args.extend(["--image-branch", image_branch])
+        for image in images or []:
+            args.extend(["--image", image])
+        return self.run(args)
 
     def review(self, repo: YunxiaoRepoSettings, iid: int, *, opinion: str, body: str | None = None) -> str:
         if opinion not in {"PASS", "NOT_PASS"}:

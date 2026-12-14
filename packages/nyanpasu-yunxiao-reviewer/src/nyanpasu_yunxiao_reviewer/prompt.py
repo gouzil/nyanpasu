@@ -58,6 +58,7 @@ def build_review_prompt(
     trigger: str = "",
     trigger_summary: str = "",
     comment_body: str = "",
+    projection_context: str = "",
 ) -> str:
     lines = [
         f"Review {mr.repo} merge request !{mr.iid}: {mr.title}",
@@ -98,6 +99,11 @@ def build_review_prompt(
             lines.append("- none")
         lines.append("Flow CI:")
         lines.append(ci.render() if ci is not None else "- no matching Flow pipeline run")
+    if projection_context:
+        lines.append(
+            "Architecture projections (service-generated; generated images are attached to the review comment):"
+        )
+        lines.append(projection_context)
     lines.append(f"Review language: {config.review_language}.")
     return "\n".join(lines) + "\n"
 

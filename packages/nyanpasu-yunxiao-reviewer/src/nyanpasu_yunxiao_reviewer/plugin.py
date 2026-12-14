@@ -43,6 +43,7 @@ from nyanpasu_yunxiao_reviewer.events import (
 )
 from nyanpasu_yunxiao_reviewer.models import REVIEW_KIND, ReviewFinding, YunxiaoReviewerConfig
 from nyanpasu_yunxiao_reviewer.poller import YunxiaoPoller
+from nyanpasu_yunxiao_reviewer.projection_runner import compare_projections, render_architecture_images
 from nyanpasu_yunxiao_reviewer.prompt import (
     INLINE_FINDINGS_FILE,
     build_review_instructions,
@@ -60,6 +61,23 @@ if TYPE_CHECKING:
     from nyanpasu.plugins import PluginRuntime
 
 PLUGIN_ID = "yunxiao_reviewer"
+
+
+def _projection_context(results: dict[str, Any] | None) -> str:
+    if not results:
+        return ""
+    lines: list[str] = []
+    for name, result in results.items():
+        if result.get("status") != "changed" or result.get("section") != "architecture":
+            continue
+        summaries = [
+            str(candidate["summary"])
+            for candidate in result.get("candidates", {}).values()
+            if isinstance(candidate, dict) and candidate.get("summary")
+        ]
+        if summaries:
+            lines.append(f"- {name}: " + "；".join(summaries[:4]))
+    return "\n".join(lines)
 
 
 class YunxiaoReviewerPlugin:
@@ -381,6 +399,37 @@ class YunxiaoReviewerPlugin:
         trigger = str(task.metadata.get("trigger") or "")
         trigger_summary = str(task.metadata.get("trigger_summary") or "")
         comment_body = str(task.metadata.get("comment_body") or "")
+        projection_results: dict[str, Any] | None = None
+        if (
+            settings.projections is not None
+            and live.changed_files
+            and live.base_sha
+            and live.head_sha
+            and self.runtime is not None
+        ):
+            inventory = {
+                "merge_base_sha": live.base_sha,
+                "head_sha": live.head_sha,
+                "files": [{"path": item.path} for item in live.changed_files],
+                "web_url": live.web_url,
+            }
+            try:
+                results = await asyncio.to_thread(
+                    compare_projections,
+                    settings.projections,
+                    live.repo,
+                    settings.local_path,
+                    inventory,
+                    self.runtime.config,
+                )
+            except Exception:
+                logger.exception("yunxiao reviewer could not compare projections for {}", live.key)
+            else:
+                if any(result.get("status") != "unmatched" for result in results.values()):
+                    projection_results = results
+        metadata = {**task.metadata, "change_request": live.model_dump(mode="json")}
+        if projection_results is not None:
+            metadata["review_projections"] = projection_results
         return task.model_copy(
             update={
                 "workspace": change_request_workspace_ref(live, settings),
@@ -394,6 +443,7 @@ class YunxiaoReviewerPlugin:
                     trigger=trigger,
                     trigger_summary=trigger_summary,
                     comment_body=comment_body,
+                    projection_context=_projection_context(projection_results),
                 ),
                 "developer_instructions": build_review_instructions(self.config, live),
                 "instruction_docs": instruction_documents_for_repo(
@@ -401,7 +451,7 @@ class YunxiaoReviewerPlugin:
                     plugin_instruction_docs=self.config.instruction_docs,
                     repo_settings=self.config.repos,
                 ),
-                "metadata": {**task.metadata, "change_request": live.model_dump(mode="json")},
+                "metadata": metadata,
             }
         )
 
@@ -540,6 +590,12 @@ class YunxiaoReviewerPlugin:
             return
         content = result.final_message.strip()[:65000]
         reply_to = str(task.metadata.get("comment_id") or "") or None
+        projection_images = await self._projection_images(task, settings)
+        projection_branch = (
+            settings.projections.assets.branch
+            if settings.projections is not None and settings.projections.assets is not None
+            else None
+        )
         comment_id = ""
         if content:
             if self.yx_llm is not None:
@@ -550,6 +606,10 @@ class YunxiaoReviewerPlugin:
                         change_request.iid,
                         content,
                         reply_to=reply_to,
+                        images=[str(image) for image in projection_images]
+                        if projection_images and reply_to is None
+                        else None,
+                        image_branch=projection_branch if reply_to is None else None,
                     )
                 except (YunxiaoCliError, OSError):
                     logger.exception("yunxiao reviewer could not publish global review through yx-llm")
@@ -568,6 +628,8 @@ class YunxiaoReviewerPlugin:
                 if response is None:
                     return
                 comment_id = response
+        if projection_images and reply_to is not None and self.yx_llm is not None and projection_branch:
+            await self._publish_projection_comment(settings, change_request, projection_images, projection_branch)
         findings = (
             load_review_findings(
                 result.session_worktree,
@@ -612,6 +674,36 @@ class YunxiaoReviewerPlugin:
             task.task_id,
             inline_count,
         )
+
+    async def _projection_images(self, task: AgentTask, settings: Any) -> list[Path]:
+        results = task.metadata.get("review_projections")
+        if not isinstance(results, dict) or settings.projections is None or settings.projections.assets is None:
+            return []
+        try:
+            return await asyncio.to_thread(render_architecture_images, results)
+        except Exception:
+            logger.exception("yunxiao reviewer could not render architecture projections task_id={}", task.task_id)
+            return []
+
+    async def _publish_projection_comment(
+        self,
+        settings: Any,
+        change_request: ChangeRequest,
+        images: list[Path],
+        image_branch: str,
+    ) -> None:
+        assert self.yx_llm is not None
+        try:
+            await asyncio.to_thread(
+                self.yx_llm.comment,
+                settings,
+                change_request.iid,
+                "Architecture projections for this merge request.",
+                images=[str(image) for image in images],
+                image_branch=image_branch,
+            )
+        except (YunxiaoCliError, OSError):
+            logger.exception("yunxiao reviewer could not publish architecture projections")
 
     async def _submit_review_api(
         self,

@@ -283,6 +283,13 @@ local_path = "/path/to/repo"
 git_remote = "https://codeup.aliyun.com/your-organization/project/repo.git"
 base_branches = ["main"]
 # pipeline_ids = [123456]
+# Optional architecture projections (requires the projections CLI and an existing image branch).
+# [[plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo".projections.enabled]]
+# id = "python-imports"
+# section = "architecture"
+# paths = ["src/**"]
+# [plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo".projections.assets]
+# branch = "review-images"
 
 [tasks.kinds."yunxiao_mr_maker.create".execution]
 backend = "codex"

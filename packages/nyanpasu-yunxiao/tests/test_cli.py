@@ -95,6 +95,29 @@ def test_yx_llm_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[3][-4:] == ["--opinion", "NOT_PASS", "--body", "needs work"]
 
 
+def test_yx_llm_comment_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "ok", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    repo = YunxiaoRepoSettings(repo="org/proj/repo", repo_id=42, local_path="/tmp")
+    YxLlm(config(), bin="yx-llm").comment(
+        repo, 7, "architecture", images=["/tmp/arch.png"], image_branch="review-images"
+    )
+
+    assert calls[0][-6:] == [
+        "--body",
+        "architecture",
+        "--image-branch",
+        "review-images",
+        "--image",
+        "/tmp/arch.png",
+    ]
+
+
 def test_yx_llm_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 1, "", "boom")

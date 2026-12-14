@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -106,8 +107,17 @@ class FakeYxLlm:
     def view(self, repo: Any, iid: int) -> str:
         return "yx-llm context"
 
-    def comment(self, repo: Any, iid: int, body: str, *, reply_to: str | None = None) -> str:
-        self.calls.append(("comment", iid, body, reply_to))
+    def comment(
+        self,
+        repo: Any,
+        iid: int,
+        body: str,
+        *,
+        reply_to: str | None = None,
+        images: list[str] | None = None,
+        image_branch: str | None = None,
+    ) -> str:
+        self.calls.append(("comment", iid, body, reply_to, images, image_branch))
         return "ok"
 
     def review_comment(self, repo: Any, iid: int, **kwargs: Any) -> str:
@@ -183,6 +193,7 @@ async def setup_plugin(
     agent_user_id: str | None = None,
     auto_detect_agent: bool = False,
     codenip_skill: Path | None = None,
+    projections: dict[str, Any] | None = None,
 ) -> tuple[YunxiaoReviewerPlugin, FakeRuntime]:
     runtime = FakeRuntime(tmp_path / "state.db", tmp_path)
     runtime.config.tasks.kinds.update(
@@ -198,6 +209,7 @@ async def setup_plugin(
                 "repo_id": 42,
                 "local_path": tmp_path / "repo",
                 "base_branches": ["main"],
+                "projections": projections,
             }
         },
         webhook_secret=webhook_secret,
@@ -357,7 +369,7 @@ async def test_post_process_uses_yx_llm_for_publication(tmp_path: Path) -> None:
 
     await plugin.post_process(task, result)
 
-    assert yx.calls[0] == ("comment", 7, "Summary.", None)
+    assert yx.calls[0] == ("comment", 7, "Summary.", None, None, None)
     assert yx.calls[1][0] == "review_comment"
     assert yx.calls[1][2]["path"] == "src/app.py"
     assert yx.calls[2][0] == "review"
@@ -413,7 +425,7 @@ async def test_post_process_replies_to_trigger_comment(tmp_path: Path) -> None:
 
     await plugin.post_process(task, result)
 
-    assert yx.calls[0] == ("comment", 7, "Summary.", "c1")
+    assert yx.calls[0] == ("comment", 7, "Summary.", "c1", None, None)
 
 
 @pytest.mark.anyio
@@ -673,3 +685,51 @@ async def test_closed_webhook_submits_cleanup_without_refreshing(tmp_path: Path)
     assert response.status_code == 202
     assert response.json()["accepted"] is True
     assert runtime.tasks[0].action is TaskAction.CLEANUP
+
+
+@pytest.mark.anyio
+async def test_post_process_uploads_architecture_projection_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = tmp_path / "arch.png"
+    image.write_bytes(b"png")
+    plugin, runtime = await setup_plugin(
+        tmp_path,
+        projections={"enabled": [], "assets": {"branch": "review-images"}},
+    )
+    plugin.client = cast("CodeupClient", FakeCodeupClient(make_change_request()))
+    yx = FakeYxLlm()
+    plugin.yx_llm = cast("YxLlm", yx)
+    monkeypatch.setattr(
+        importlib.import_module("nyanpasu_yunxiao_reviewer.plugin"),
+        "render_architecture_images",
+        lambda results: [image],
+    )
+    task = plugin._task_for(make_change_request(), "poll", None)
+    task = task.model_copy(
+        update={
+            "metadata": {
+                **task.metadata,
+                "review_projections": {"graph": {"status": "changed", "section": "architecture"}},
+            }
+        }
+    )
+    result = TaskRunResult(
+        task_id=task.task_id,
+        status=TaskStatus.COMPLETED,
+        backend="codex",
+        thread_id=None,
+        turn_id=None,
+        final_message="Summary.",
+    )
+
+    await plugin.post_process(task, result)
+
+    assert yx.calls[0] == (
+        "comment",
+        7,
+        "Summary.",
+        None,
+        [str(image)],
+        "review-images",
+    )

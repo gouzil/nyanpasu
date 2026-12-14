@@ -70,6 +70,25 @@ codenip_skill = "/absolute/path/to/skills/codenip/SKILL.md"
 
 When the setting is present, the reviewer instructions ask the root reviewer to dispatch one `purpose: codenip` coordinator per reviewed diff with `inputs.review_files` and `inputs.mr_body`. The coordinator selects up to eight rules from the installed index and calls `codenip-dispatch`; each selected rule becomes one `yunxiao_reviewer.codenip-rule` worker that decides applicability and returns findings, clean, or incomplete. The root reviewer verifies the aggregate and publishes supported advice with an `[RULE_ID]` marker. A Codenip gap does not block ordinary review coverage.
 
+## Architecture projections
+
+The optional Projections integration compares public declarations and architecture across the merge request range with the [Projections CLI](https://github.com/githubnext/projections). Install `projections` (and Chromium/FFmpeg when animations are enabled) for the service account. See [Projections dependencies](../../DEPENDENCIES/projections.md).
+
+```toml
+[plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo".projections]
+definitions = "/absolute/path/to/trusted/projections"
+
+[[plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo".projections.enabled]]
+id = "python-imports"
+section = "architecture"
+paths = ["src/**"]
+
+[plugins.settings.yunxiao_reviewer.repos."your-organization/project/repo".projections.assets]
+branch = "review-images"
+```
+
+The reviewer runs configured projections during task preparation and includes changed architecture summaries in the review input. When `assets` is configured, changed architecture diagrams are rendered and attached to the review comment through the `yx-llm`/`yunxiao` image support. `assets.branch` must be an existing Codeup branch; each image is committed under `.yunxiao/mr-images/` and referenced by Markdown. Keep the branch for the lifetime of the comments. Built-in `python-imports` and `python-calls` projections work without an external `definitions` directory; custom projections require a trusted absolute definitions directory.
+
 ## Webhook
 
 Configure a Codeup repository webhook for merge request events:
