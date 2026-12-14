@@ -43,7 +43,7 @@ def codenip_instructions(config: YunxiaoReviewerConfig) -> str:
         "subtask with `purpose: codenip`, `inputs.review_files` set to the changed files to audit, and "
         "`inputs.mr_body` set to the merge request description when it is available. The coordinator selects up to "
         "eight applicable rules and dispatches one worker per rule. Verify its advice before publishing and mark "
-        "supported suggestions `[experimental · RULE_ID]`. A Codenip gap does not block ordinary review coverage.\n"
+        "supported suggestions `[RULE_ID]`. A Codenip gap does not block ordinary review coverage.\n"
     )
 
 

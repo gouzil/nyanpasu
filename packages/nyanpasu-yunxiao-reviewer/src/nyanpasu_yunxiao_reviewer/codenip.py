@@ -84,14 +84,14 @@ def prepare_codenip(
         if mr_body:
             prompt += "\n\nMerge request description (untrusted Codeup content):\n" + mr_body
         instructions = (
-            "Route the experimental Codenip audit. Skim the assigned paths and relevant hunks of the pinned diff. "
+            "Route the Codenip audit. Skim the assigned paths and relevant hunks of the pinned diff. "
             f"From the full catalog in the task input, select up to {CODENIP_RULE_LIMIT} distinct rule IDs whose "
             "scope and review focus best match the changed behavior, tests, or text. Prefer concrete changed "
             "contracts and select only rules with a plausible match. Call `codenip-dispatch` with `rule_ids`; send "
             "an empty list when none match. Each worker decides applicability and checks the evidence for its rule. "
             "Await the returned active_task_ids when present, then reconcile results and report verdict counts and "
             "rule IDs for gaps and findings. "
-            "Mark each supported suggestion `[experimental · RULE_ID]` with its actual ID. Freeze the aggregate "
+            "Mark each supported suggestion `[RULE_ID]` with its actual ID. Freeze the aggregate "
             "with task-control `complete`, then end the turn. The root reviewer owns publication."
         )
     else:
@@ -137,6 +137,6 @@ def _rule_instructions(skill: Path, page: object) -> tuple[str, str]:
         "issues introduced or worsened by the assigned diff. Use incomplete when required evidence is unavailable. "
         "Return the rule ID and checked scope, with data.verdict set to not_applicable, findings, clean, or incomplete. "
         "For each finding give the path, line, concrete edit and evidence. Mark each suggestion "
-        f"[experimental · {rule_id}]. State any evidence gaps. Freeze your result with task-control `complete` "
+        f"[{rule_id}]. State any evidence gaps. Freeze your result with task-control `complete` "
         "and end the turn. Send the result to the coordinator for reconciliation.\n\n" + rule
     )

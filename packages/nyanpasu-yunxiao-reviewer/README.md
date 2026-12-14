@@ -51,7 +51,7 @@ pipeline_ids = [123456] # Optional Flow pipelines used for CI evidence.
 
 ## Codenip
 
-The optional experimental Codenip audit runs as two managed task kinds. Install the skill, point `codenip_skill` at its `SKILL.md`, and configure both kinds with explicit models:
+The optional Codenip audit runs as two managed task kinds. Install the skill, point `codenip_skill` at its `SKILL.md`, and configure both kinds with explicit models:
 
 ```toml
 [tasks.kinds."yunxiao_reviewer.codenip".execution]
@@ -68,7 +68,7 @@ reasoning = "xhigh"
 codenip_skill = "/absolute/path/to/skills/codenip/SKILL.md"
 ```
 
-When the setting is present, the reviewer instructions ask the root reviewer to dispatch one `purpose: codenip` coordinator per reviewed diff with `inputs.review_files` and `inputs.mr_body`. The coordinator selects up to eight rules from the installed index and calls `codenip-dispatch`; each selected rule becomes one `yunxiao_reviewer.codenip-rule` worker that decides applicability and returns findings, clean, or incomplete. The root reviewer verifies the aggregate and publishes supported advice with an `[experimental · RULE_ID]` marker. A Codenip gap does not block ordinary review coverage.
+When the setting is present, the reviewer instructions ask the root reviewer to dispatch one `purpose: codenip` coordinator per reviewed diff with `inputs.review_files` and `inputs.mr_body`. The coordinator selects up to eight rules from the installed index and calls `codenip-dispatch`; each selected rule becomes one `yunxiao_reviewer.codenip-rule` worker that decides applicability and returns findings, clean, or incomplete. The root reviewer verifies the aggregate and publishes supported advice with an `[RULE_ID]` marker. A Codenip gap does not block ordinary review coverage.
 
 ## Webhook
 

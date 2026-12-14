@@ -559,7 +559,7 @@ async def test_codenip_dispatch_creates_one_worker_per_frozen_rule(tmp_path: Pat
     rule = await plugin.prepare_subtask(frozen_task, codenip_rule_request(frozen_task, "REF001"))
     assert rule.kind == "yunxiao_reviewer.codenip-rule"
     assert rule.inputs == {"rule_id": "REF001", "review_scope": {"files": ["src/app.py"]}}
-    assert "[experimental · REF001]" in rule.developer_instructions
+    assert "[REF001]" in rule.developer_instructions
     assert "# Reuse an existing operation" in rule.developer_instructions
 
     await plugin.codenip_dispatch_control(frozen_task, CodenipDispatchInput(rule_ids=["REF001", "REF006"]))
